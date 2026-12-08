@@ -32,12 +32,12 @@ public class UpdateTenantRequest {
     @NotBlank(message = "Organization is required.")
     private String organizationPublicId;
 
-    @NotBlank(message = "Tenant code is required.")
-    @Size(
-            max = 50,
-            message = "Tenant code cannot exceed 50 characters."
-    )
-    private String tenantCode;
+//    @NotBlank(message = "Tenant code is required.")
+//    @Size(
+//            max = 50,
+//            message = "Tenant code cannot exceed 50 characters."
+//    )
+//    private String tenantCode;
 
     @NotBlank(message = "Tenant name is required.")
     @Size(

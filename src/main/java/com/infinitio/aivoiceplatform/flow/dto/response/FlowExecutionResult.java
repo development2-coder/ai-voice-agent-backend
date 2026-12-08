@@ -47,5 +47,7 @@ public class FlowExecutionResult {
 
     private boolean completed;
 
+    private boolean warmTransferPending;
+
     private Map<String, Object> context;
 }

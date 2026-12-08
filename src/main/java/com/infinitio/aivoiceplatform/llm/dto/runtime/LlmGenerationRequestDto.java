@@ -50,4 +50,28 @@ public class LlmGenerationRequestDto {
      * </p>
      */
     private boolean finalResponse;
+
+    /**
+     * Provider selected by the backend runtime resolver.
+     *
+     * <p>
+     * This value is populated internally from the Agent Configuration.
+     * The runtime must not trust a provider supplied by the API caller.
+     * </p>
+     */
+    private String provider;
+
+    /**
+     * Model selected by the backend runtime resolver.
+     *
+     * <p>
+     * Each provider implementation uses this model instead of assuming
+     * that the application always runs on the default Sarvam model.
+     * </p>
+     */
+    private String model;
+
+    private Double temperature;
+
+    private Integer maxTokens;
 }

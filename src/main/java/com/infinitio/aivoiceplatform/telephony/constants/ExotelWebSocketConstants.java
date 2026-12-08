@@ -282,14 +282,19 @@ public final class ExotelWebSocketConstants {
     public static final int AUDIO_SAMPLE_SIZE_BITS =
             16;
 
+
     /**
-     * Maximum outbound audio chunk size for Exotel.
+     * Outbound audio chunk size for the current Linear16,
+     * 8 kHz, mono PCM configuration.
      *
      * <p>
-     * At 8 kHz, 16-bit mono PCM, 100 milliseconds
-     * of audio corresponds to 3200 bytes.
+     * At 8000 samples per second and 2 bytes per sample,
+     * 3200 bytes represents 200 milliseconds of audio.
+     * Verify the Exotel outbound media contract before
+     * changing this value.
      * </p>
      */
     public static final int OUTBOUND_AUDIO_CHUNK_SIZE_BYTES =
             3200;
+
 }

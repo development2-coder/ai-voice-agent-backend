@@ -118,4 +118,14 @@ public interface CallService {
     List<CallResponse> getByCampaign(
             String campaignPublicId
     );
+
+    /**
+     * Fetches calls belonging to a tenant identified by its public ID.
+     *
+     * <p>Only SUPER_ADMIN may request calls for an arbitrary tenant.</p>
+     *
+     * @param tenantPublicId public identifier of the tenant
+     * @return calls belonging to the selected tenant
+     */
+    List<CallResponse> getByTenantPublicId(String tenantPublicId);
 }

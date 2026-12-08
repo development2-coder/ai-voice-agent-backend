@@ -320,6 +320,25 @@ public class TtsNodeHandler
                         SPEECH_SAMPLE_RATE
                 );
 
+        Double stability =
+                resolveDouble(configuration, "stability");
+
+        Double similarityBoost =
+                resolveDouble(configuration, "similarityBoost");
+
+        Double style =
+                resolveDouble(configuration, "style");
+
+        Double speed =
+                resolveDouble(configuration, "speed");
+
+        Boolean speakerBoost =
+                configuration.get("speakerBoost") != null
+                        ? Boolean.valueOf(
+                        configuration.get("speakerBoost").toString()
+                )
+                        : null;
+
         boolean finalResponse =
                 getBooleanConfigurationValue(
                         configuration,
@@ -329,27 +348,23 @@ public class TtsNodeHandler
 
         TtsSynthesisRequest request =
                 TtsSynthesisRequest.builder()
-                        .callId(
-                                callId
-                        )
-                        .language(
-                                language
-                        )
-                        .speaker(
-                                speaker
-                        )
-                        .text(
-                                text
-                        )
-                        .pace(
-                                pace
-                        )
-                        .speechSampleRate(
-                                speechSampleRate
-                        )
-                        .finalResponse(
-                                finalResponse
-                        )
+                        .callId(callId)
+                        .language(language)
+                        .speaker(speaker)
+                        .text(text)
+
+                        // Sarvam settings
+                        .pace(pace)
+                        .speechSampleRate(speechSampleRate)
+
+                        // ElevenLabs settings
+                        .stability(stability)
+                        .similarityBoost(similarityBoost)
+                        .style(style)
+                        .speed(speed)
+                        .speakerBoost(speakerBoost)
+
+                        .finalResponse(finalResponse)
                         .build();
 
         log.debug(
@@ -408,25 +423,9 @@ public class TtsNodeHandler
 //                    callId
 //            );
 
+
             TtsAudioStreamListener guardedListener =
                     (audioBytes, contentType) -> {
-
-                        if (!ttsAudioStreamRegistry.isCurrentStream(
-                                callId,
-                                streamGeneration
-                        )) {
-
-                            log.debug(
-                                    "Ignoring interrupted TTS audio chunk. " +
-                                            "callId={}, chunkSizeBytes={}",
-                                    callId,
-                                    audioBytes != null
-                                            ? audioBytes.length
-                                            : 0
-                            );
-
-                            return;
-                        }
 
                         if (audioBytes == null
                                 || audioBytes.length == 0) {
@@ -439,21 +438,37 @@ public class TtsNodeHandler
                             return;
                         }
 
-                        /*
-                         * Playback becomes active only when actual audio
-                         * is ready to be sent to the telephony WebSocket.
-                         *
-                         * Do not mark playback active while Sarvam is still
-                         * generating the audio.
-                         */
-                        ttsAudioStreamRegistry.startPlayback(
-                                callId
-                        );
+                        boolean delivered =
+                                ttsAudioStreamRegistry.runIfCurrentStream(
+                                        callId,
+                                        streamGeneration,
+                                        () -> {
 
-                        streamListener.onAudioChunk(
-                                audioBytes,
-                                contentType
-                        );
+                                            /*
+                                             * Mark playback active only when audio
+                                             * is ready to be forwarded.
+                                             */
+                                            ttsAudioStreamRegistry.startPlayback(
+                                                    callId
+                                            );
+
+                                            streamListener.onAudioChunk(
+                                                    audioBytes,
+                                                    contentType
+                                            );
+                                        }
+                                );
+
+                        if (!delivered) {
+
+                            log.debug(
+                                    "Ignoring obsolete or interrupted TTS audio chunk. " +
+                                            "callId={}, generation={}, chunkSizeBytes={}",
+                                    callId,
+                                    streamGeneration,
+                                    audioBytes.length
+                            );
+                        }
                     };
 
             try {
@@ -475,26 +490,32 @@ public class TtsNodeHandler
                  * audio queue has been transmitted.
                  */
 
-                if (ttsAudioStreamRegistry.isCurrentStream(
-                        callId,
-                        streamGeneration
-                )) {
 
-                    webSocketSessionRegistry.flushAudio(
-                            callId,
-                            response.getContentType(),
-                            () -> {
+                final String responseContentType = response.getContentType();
 
-                                if (ttsAudioStreamRegistry.isCurrentStream(
+                boolean flushScheduled =
+                        ttsAudioStreamRegistry.runIfCurrentStream(
+                                callId,
+                                streamGeneration,
+                                () -> webSocketSessionRegistry.flushAudio(
                                         callId,
-                                        streamGeneration
-                                )) {
-                                    ttsAudioStreamRegistry.stopPlayback(callId);
-                                }
-                            }
-                    );
+                                        responseContentType,
+                                        () -> {
 
-                } else {
+                                            if (ttsAudioStreamRegistry.isCurrentStream(
+                                                    callId,
+                                                    streamGeneration
+                                            )) {
+
+                                                ttsAudioStreamRegistry.stopPlayback(
+                                                        callId
+                                                );
+                                            }
+                                        }
+                                )
+                        );
+
+                if (!flushScheduled) {
 
                     log.info(
                             "Skipping flush for obsolete TTS stream. " +
@@ -632,10 +653,14 @@ public class TtsNodeHandler
      * @param context Flow context
      * @return language or null
      */
+
     private String resolveLanguage(
             Map<String, Object> configuration,
             Map<String, Object> context) {
 
+        /*
+         * 1. Prefer the dynamically accepted conversation language.
+         */
         String responseLanguage =
                 getOptionalContextString(
                         context,
@@ -648,35 +673,82 @@ public class TtsNodeHandler
             return responseLanguage.trim();
         }
 
+        /*
+         * 1. Use the resolved language from Agent runtime
+         * configuration. This is selected during Agent or
+         * Agent Configuration creation.
+         */
+        Object runtimeConfigurationValue =
+                context.get("runtimeConfiguration");
+
+        if (runtimeConfigurationValue instanceof Map<?, ?> runtimeConfiguration) {
+
+            Object configuredLanguage =
+                    runtimeConfiguration.get("language");
+
+            if (configuredLanguage != null
+                    && !String.valueOf(configuredLanguage).isBlank()) {
+
+                return String.valueOf(configuredLanguage).trim();
+            }
+        }
+
+        /*
+         * 2. Fall back to the fixed Agent language in context.
+         */
+        String agentLanguage =
+                getOptionalContextString(
+                        context,
+                        "agentLanguage"
+                );
+
+        if (agentLanguage != null && !agentLanguage.isBlank()) {
+            return agentLanguage.trim();
+        }
+
+        /*
+         * 3. Fall back to the general conversation language.
+         */
         String contextLanguage =
                 getOptionalContextString(
                         context,
                         LANGUAGE
                 );
 
-        if (contextLanguage != null
-                && !contextLanguage.isBlank()) {
-
+        if (contextLanguage != null && !contextLanguage.isBlank()) {
             return contextLanguage.trim();
         }
 
-        String configuredLanguage =
+        /*
+         * 4. Use the TTS node language only as a last resort.
+         */
+        String configuredNodeLanguage =
                 getConfigurationString(
                         configuration,
                         LANGUAGE
                 );
 
-        if (configuredLanguage != null
-                && !configuredLanguage.isBlank()) {
+        if (configuredNodeLanguage != null
+                && !configuredNodeLanguage.isBlank()) {
 
-            return flowContextService.replaceVariables(
-                    configuredLanguage,
-                    context
-            );
+            String resolvedLanguage =
+                    flowContextService.replaceVariables(
+                            configuredNodeLanguage,
+                            context
+                    );
+
+            if (resolvedLanguage != null
+                    && !resolvedLanguage.isBlank()) {
+                return resolvedLanguage.trim();
+            }
         }
 
-        return null;
+        throw new IllegalStateException(
+                "TTS language is missing. Configure a language "
+                        + "on the Agent or Agent Configuration."
+        );
     }
+
 
     // =========================================================
     // TEXT
@@ -734,16 +806,50 @@ public class TtsNodeHandler
                             context
                     );
 
+
             if (resolvedText != null
                     && !resolvedText.isBlank()) {
 
                 return resolvedText.trim();
             }
 
-            log.debug(
-                    "Configured TTS text resolved to empty value. " +
-                            "Falling back to runtime AI response."
+            /*
+             * Fallback:
+             * If explicitly configured text cannot be resolved,
+             * use the greeting already prepared by GREETING node.
+             */
+            String fallbackTtsText =
+                    getOptionalContextString(
+                            context,
+                            TTS_TEXT
+                    );
+
+            if (fallbackTtsText != null
+                    && !fallbackTtsText.isBlank()) {
+
+                log.warn(
+                        "Configured TTS text could not be resolved. " +
+                                "Using GREETING node output instead. " +
+                                "configuredText={}, fallbackTextLength={}",
+                        configuredText,
+                        fallbackTtsText.length()
+                );
+
+                return fallbackTtsText.trim();
+            }
+
+            log.error(
+                    "Configured TTS text and fallback TTS text are unavailable. " +
+                            "executionContextKeys={}, configuredText={}",
+                    context.keySet(),
+                    configuredText
             );
+
+            throw new IllegalStateException(
+                    "Configured TTS text could not be resolved and no fallback "
+                            + "ttsText is available: " + configuredText
+            );
+
         }
 
         /*
@@ -843,29 +949,75 @@ public class TtsNodeHandler
      * @param context Flow context
      * @return speaker or null
      */
+
     private String resolveSpeaker(
             Map<String, Object> configuration,
             Map<String, Object> context) {
 
+        /*
+         * 1. Use the voice selected in Agent Configuration.
+         */
+        Object runtimeConfigurationValue =
+                context.get("runtimeConfiguration");
+
+        if (runtimeConfigurationValue instanceof Map<?, ?> runtimeConfiguration) {
+
+            Object configuredVoice =
+                    runtimeConfiguration.get("voice");
+
+            if (configuredVoice != null
+                    && !String.valueOf(configuredVoice).isBlank()) {
+
+                return String.valueOf(configuredVoice).trim();
+            }
+        }
+
+        /*
+         * 2. Fall back to the existing TTS node speaker.
+         */
         String configuredSpeaker =
                 getConfigurationString(
                         configuration,
                         SPEAKER
                 );
 
-        if (configuredSpeaker != null) {
+        if (configuredSpeaker != null
+                && !configuredSpeaker.isBlank()) {
 
-            return flowContextService.replaceVariables(
-                    configuredSpeaker,
-                    context
-            );
+            String resolvedSpeaker =
+                    flowContextService.replaceVariables(
+                            configuredSpeaker,
+                            context
+                    );
+
+            if (resolvedSpeaker != null
+                    && !resolvedSpeaker.isBlank()) {
+
+                return resolvedSpeaker.trim();
+            }
         }
 
-        return getOptionalContextString(
-                context,
-                SPEAKER
+        /*
+         * 3. Fall back to the existing Flow context speaker.
+         */
+        String contextSpeaker =
+                getOptionalContextString(
+                        context,
+                        SPEAKER
+                );
+
+        if (contextSpeaker != null
+                && !contextSpeaker.isBlank()) {
+
+            return contextSpeaker.trim();
+        }
+
+        throw new IllegalStateException(
+                "TTS speaker is missing. Configure a voice "
+                        + "in Agent Configuration."
         );
     }
+
 
     // =========================================================
     // RESPONSE

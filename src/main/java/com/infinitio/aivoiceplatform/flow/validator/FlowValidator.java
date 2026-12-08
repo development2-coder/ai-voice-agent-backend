@@ -94,43 +94,51 @@ public class FlowValidator {
     // UPDATE
     // =========================================================
 
+
     public void validateForUpdate(
             UpdateFlowRequest request,
             Agent agent) {
 
         if (request == null) {
-
             throw new BadRequestException(
                     "Flow update request cannot be null."
             );
         }
 
         if (agent == null) {
-
             throw new BadRequestException(
                     "Agent is required."
             );
         }
 
-        Flow existing =
-                validateAndGet(
-                        request.getPublicId()
-                );
+        Flow existing = validateAndGet(request.getPublicId());
 
-        if (flowRepository
-                .existsByAgentIdAndNameAndIsDeletedAndPublicIdNot(
-                        agent.getId(),
-                        request.getName().trim(),
-                        NOT_DELETED,
-                        request.getPublicId()
-                )) {
+        String requestedName = request.getName() == null
+                ? ""
+                : request.getName().trim();
 
+        if (requestedName.isBlank()) {
+            throw new BadRequestException(
+                    "Flow name is required."
+            );
+        }
+
+        boolean duplicateExists =
+                flowRepository
+                        .existsByAgentIdAndNameAndIsDeletedAndPublicIdNotAndStatus(
+                                agent.getId(),
+                                requestedName,
+                                NOT_DELETED,
+                                existing.getPublicId(),
+                                existing.getStatus()
+                        );
+
+        if (duplicateExists) {
             throw new ConflictException(
-                    "Flow name already exists for this agent."
+                    "Another flow with this name and status already exists for this agent."
             );
         }
     }
-
 
     // =========================================================
     // NODE VALIDATION

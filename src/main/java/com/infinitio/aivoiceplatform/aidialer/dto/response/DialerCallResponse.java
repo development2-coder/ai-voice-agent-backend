@@ -47,4 +47,9 @@ public class DialerCallResponse {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    /**
+     * Formatted connected-call duration in HH:mm:ss.
+     */
+    private String duration;
 }

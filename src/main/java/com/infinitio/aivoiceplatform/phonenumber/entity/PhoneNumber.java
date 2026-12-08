@@ -2,6 +2,7 @@ package com.infinitio.aivoiceplatform.phonenumber.entity;
 
 import com.infinitio.aivoiceplatform.agent.entity.Agent;
 import com.infinitio.aivoiceplatform.common.entity.BaseEntity;
+import com.infinitio.aivoiceplatform.organization.tenant.entity.Tenant;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
@@ -32,11 +33,19 @@ import lombok.experimental.SuperBuilder;
 )
 public class PhoneNumber extends BaseEntity {
 
+    /**
+     * Client account to which this number is allocated.
+     */
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(
-            name = "agent_id",
-            nullable = false
-    )
+    @JoinColumn(name = "tenant_id")
+    private Tenant tenant;
+
+    /**
+     * Agent using this number. This remains null until the
+     * ADMIN assigns the number to one of their agents.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "agent_id")
     private Agent agent;
 
     @Column(

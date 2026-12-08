@@ -72,6 +72,18 @@ public class TenantAccessService {
     }
 
 
+
+    /**
+     * Returns the current authenticated user's organization ID.
+     *
+     * @return current organization ID, or null when unavailable
+     */
+    public Long getCurrentOrganizationId() {
+        return currentUserService.getCurrentOrganizationId();
+    }
+
+
+
     /**
      * Checks whether the current user is authenticated.
      *

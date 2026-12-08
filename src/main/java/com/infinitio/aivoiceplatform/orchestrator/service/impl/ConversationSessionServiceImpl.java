@@ -37,6 +37,7 @@ import com.infinitio.aivoiceplatform.orchestrator.service.ConversationAiService;
 import java.util.HashMap;
 import java.util.Map;
 import com.infinitio.aivoiceplatform.transcript.service.TranscriptService;
+import org.springframework.transaction.annotation.Propagation;
 import java.time.LocalDateTime;
 /**
  * Default implementation of Conversation Session Service.
@@ -220,6 +221,7 @@ public class ConversationSessionServiceImpl
      * {@inheritDoc}
      */
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public ConversationOrchestratorResponseDto startConversation(
             StartConversationRequestDto request,
             ConversationRuntimeConfigurationResponseDto
@@ -319,6 +321,15 @@ public class ConversationSessionServiceImpl
                     session.getFlowExecutionPublicId()
             );
 
+            log.info(
+                    "Looking up existing flow execution. "
+                            + "callId={}, callSessionFlowExecutionPublicId={}, "
+                            + "flowPublicId={}",
+                    request.getCallId(),
+                    session.getFlowExecutionPublicId(),
+                    session.getFlowPublicId()
+            );
+
             FlowExecutionResult execution =
                     getFlowExecution(
                             session
@@ -398,6 +409,13 @@ public class ConversationSessionServiceImpl
         log.info(
                 "Flow Execution started successfully. " +
                         "callId={}, flowExecutionPublicId={}",
+                request.getCallId(),
+                flowSession.getFlowExecutionPublicId()
+        );
+
+        log.info(
+                "Reading initial Flow execution state. " +
+                        "callId={}, executionPublicId={}",
                 request.getCallId(),
                 flowSession.getFlowExecutionPublicId()
         );
@@ -906,6 +924,13 @@ public class ConversationSessionServiceImpl
                             .ACTIVE_FLOW_EXECUTION_NOT_FOUND
             );
         }
+
+        log.info(
+                "Retrieving flow execution from runtime service. "
+                        + "callId={}, executionPublicId={}",
+                session.getCallId(),
+                session.getFlowExecutionPublicId()
+        );
 
         FlowExecutionResult execution =
                 flowExecutionService.getExecution(

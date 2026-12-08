@@ -246,7 +246,7 @@ public class RolePermissionController {
             summary = "Get Permissions Assigned to a Role"
     )
     @GetMapping("/role/{rolePublicId}")
-    @PreAuthorize("hasPermission(null, 'ROLE_PERMISSION_VIEW')")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN') or hasAuthority('ADMIN')")
     public ResponseEntity<
             ApiResponse<List<RolePermissionResponse>>
             > getByRolePublicId(

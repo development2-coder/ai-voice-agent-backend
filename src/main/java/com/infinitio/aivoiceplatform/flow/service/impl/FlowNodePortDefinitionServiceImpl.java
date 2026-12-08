@@ -54,6 +54,7 @@ public class FlowNodePortDefinitionServiceImpl
                  USER_INPUT,
                  AI_RESPONSE,
                  CONDITION,
+                 SWITCH,
                  API,
                  WEBHOOK,
                  FUNCTION,
@@ -112,6 +113,18 @@ public class FlowNodePortDefinitionServiceImpl
                             createPort(
                                     "false",
                                     "False",
+                                    FlowNodePortType.OUTPUT,
+                                    "ANY",
+                                    false,
+                                    true
+                            )
+                    );
+
+            case SWITCH ->
+                    List.of(
+                            createPort(
+                                    "default",
+                                    "Default",
                                     FlowNodePortType.OUTPUT,
                                     "ANY",
                                     false,

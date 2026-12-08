@@ -8,9 +8,10 @@ import com.infinitio.aivoiceplatform.telephony.dto.websocket.ExotelWebSocketMess
 import com.infinitio.aivoiceplatform.telephony.inbound.constants.InboundTelephonyConstants;
 import com.infinitio.aivoiceplatform.telephony.inbound.service.InboundCallPreparationService;
 import com.infinitio.aivoiceplatform.telephony.inbound.service.InboundCallStatusService;
+import com.infinitio.aivoiceplatform.telephony.service.TelephonyService;
 import com.infinitio.aivoiceplatform.telephony.websocket.exotel.ExotelWebSocketHandler;
 import com.infinitio.aivoiceplatform.telephony.inbound.config.InboundTelephonyProperties;
-import com.infinitio.aivoiceplatform.call.entity.Call;
+import com.infinitio.aivoiceplatform.call.repository.CallRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -18,7 +19,13 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
-
+import com.infinitio.aivoiceplatform.telephony.constants.TelephonyConstants;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import java.util.Locale;
+import com.infinitio.aivoiceplatform.telephony.dto.response.NormalizedCallEventDto;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 /**
  * WebSocket handler for inbound Exotel voice streams.
  *
@@ -66,6 +73,31 @@ public class InboundExotelWebSocketHandler
             inboundTelephonyProperties;
 
     private final InboundCallStatusService inboundCallStatusService;
+
+    private final TelephonyService telephonyService;
+
+    private final CallRepository callRepository;
+
+    /**
+     * Service responsible for ending the Call Session when the
+     * provider confirms a terminal call status.
+     */
+//    private final CallSessionUpdateService callSessionUpdateService;
+
+    /**
+     * Executor used to reconcile provider call status without
+     * blocking the inbound WebSocket message-processing thread.
+     */
+    @Qualifier("voiceGatewayTaskExecutor")
+    private final ThreadPoolTaskExecutor voiceGatewayTaskExecutor;
+
+    /**
+     * Tracks inbound calls that currently have a reconciliation job
+     * running. Multiple WebSocket lifecycle events for the same call
+     * must not start duplicate jobs.
+     */
+    private final Set<String> reconciliationInProgress =
+            ConcurrentHashMap.newKeySet();
 
     /**
      * Handles a newly established inbound WebSocket connection.
@@ -172,7 +204,7 @@ public class InboundExotelWebSocketHandler
                 return;
             }
 
-            log.debug(
+            log.info(
                     "Inbound Exotel WebSocket event received. " +
                             "sessionId={}, event={}",
                     session.getId(),
@@ -202,11 +234,71 @@ public class InboundExotelWebSocketHandler
                 markInboundCallInProgress(session);
             }
 
+
             if (ExotelWebSocketConstants.EVENT_STOP
                     .equalsIgnoreCase(event)) {
 
-                markInboundCallCompleted(session);
+                Call call = getInboundCall(session);
+
+                if (call != null
+                        && call.getProviderCallId() != null
+                        && !call.getProviderCallId().isBlank()) {
+
+                    String callPublicId = call.getPublicId();
+                    String providerCallId = call.getProviderCallId();
+
+                    log.info(
+                            "Inbound Exotel media stream stopped. "
+                                    + "Scheduling status reconciliation. "
+                                    + "callPublicId={}, providerCallId={}",
+                            callPublicId,
+                            providerCallId
+                    );
+
+//                    voiceGatewayTaskExecutor.execute(() -> {
+//                        try {
+//                            telephonyService.reconcileCallStatus(
+//                                    TelephonyConstants.PROVIDER_EXOTEL,
+//                                    providerCallId
+//                            );
+//
+//                            log.info(
+//                                    "Inbound Exotel call status reconciliation "
+//                                            + "finished. callPublicId={}, "
+//                                            + "providerCallId={}",
+//                                    callPublicId,
+//                                    providerCallId
+//                            );
+//
+//                        } catch (Exception exception) {
+//                            log.warn(
+//                                    "Inbound Exotel call status reconciliation "
+//                                            + "failed. callPublicId={}, "
+//                                            + "providerCallId={}",
+//                                    callPublicId,
+//                                    providerCallId,
+//                                    exception
+//                            );
+//                        }
+//                    });
+
+
+                    scheduleInboundReconciliation(
+                            callPublicId,
+                            providerCallId,
+                            "STOP"
+                    );
+
+                } else {
+                    log.warn(
+                            "Cannot reconcile inbound Exotel call because "
+                                    + "the call or provider call ID is missing. "
+                                    + "sessionId={}",
+                            session.getId()
+                    );
+                }
             }
+
 
             /*
              * -----------------------------------------------------
@@ -239,6 +331,277 @@ public class InboundExotelWebSocketHandler
             );
         }
     }
+
+
+    /**
+     * Schedules at most one active reconciliation job per provider call.
+     *
+     * The key is removed when the job finishes, including when retries
+     * are exhausted, so a later lifecycle event can trigger recovery again.
+     */
+    private void scheduleInboundReconciliation(
+            String callPublicId,
+            String providerCallId,
+            String trigger) {
+
+        if (providerCallId == null || providerCallId.isBlank()) {
+            log.warn(
+                    "Cannot schedule inbound reconciliation: providerCallId is missing. "
+                            + "callPublicId={}, trigger={}",
+                    callPublicId,
+                    trigger
+            );
+            return;
+        }
+
+        if (!reconciliationInProgress.add(providerCallId)) {
+            log.debug(
+                    "Inbound reconciliation already running; skipping duplicate. "
+                            + "callPublicId={}, providerCallId={}, trigger={}",
+                    callPublicId,
+                    providerCallId,
+                    trigger
+            );
+            return;
+        }
+
+        log.info(
+                "Scheduling inbound call reconciliation. "
+                        + "callPublicId={}, providerCallId={}, trigger={}",
+                callPublicId,
+                providerCallId,
+                trigger
+        );
+
+        try {
+            voiceGatewayTaskExecutor.execute(() -> {
+                try {
+                    reconcileInboundCallWithRetries(
+                            callPublicId,
+                            providerCallId
+                    );
+                } catch (Exception exception) {
+                    log.error(
+                            "Unexpected error during inbound call reconciliation. "
+                                    + "callPublicId={}, providerCallId={}, trigger={}",
+                            callPublicId,
+                            providerCallId,
+                            trigger,
+                            exception
+                    );
+                } finally {
+                    reconciliationInProgress.remove(providerCallId);
+
+                    log.debug(
+                            "Inbound reconciliation job released. "
+                                    + "callPublicId={}, providerCallId={}",
+                            callPublicId,
+                            providerCallId
+                    );
+                }
+            });
+        } catch (RuntimeException exception) {
+            // Release the key if the executor rejects or cannot accept the job.
+            reconciliationInProgress.remove(providerCallId);
+
+            log.error(
+                    "Unable to submit inbound reconciliation job. "
+                            + "callPublicId={}, providerCallId={}, trigger={}",
+                    callPublicId,
+                    providerCallId,
+                    trigger,
+                    exception
+            );
+
+            throw exception;
+        }
+    }
+
+
+    /**
+     * Reconciles the inbound call status with the provider using
+     * a bounded retry policy.
+     *
+     * @param callPublicId application call public ID
+     * @param providerCallId provider call ID
+     */
+    private void reconcileInboundCallWithRetries(
+            String callPublicId,
+            String providerCallId) {
+
+        final int maxAttempts = 4;
+        final long retryDelayMillis = 2000L;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                var event = telephonyService.reconcileCallStatus(
+                        com.infinitio.aivoiceplatform.telephony.constants
+                                .TelephonyConstants.PROVIDER_EXOTEL,
+                        providerCallId
+                );
+
+
+//                if (event != null
+//                        && event.getEvent() != null
+//                        && isTerminalProviderEvent(event.getEvent())) {
+//
+//                    log.info(
+//                            "Terminal inbound call status confirmed. "
+//                                    + "callPublicId={}, providerCallId={}, "
+//                                    + "status={}, attempt={}",
+//                            callPublicId,
+//                            providerCallId,
+//                            event.getEvent(),
+//                            attempt
+//                    );
+//
+////                    try {
+////                        callSessionUpdateService.endCallSession(
+////                                callPublicId
+////                        );
+////
+////                        log.info(
+////                                "Inbound Call Session ended after provider "
+////                                        + "terminal status confirmation. "
+////                                        + "callPublicId={}, providerCallId={}",
+////                                callPublicId,
+////                                providerCallId
+////                        );
+////
+////                        return;
+////
+////                    } catch (Exception exception) {
+////                        log.error(
+////                                "Provider confirmed terminal status, but "
+////                                        + "Call Session termination failed. "
+////                                        + "callPublicId={}, providerCallId={}, "
+////                                        + "attempt={}/{}",
+////                                callPublicId,
+////                                providerCallId,
+////                                attempt,
+////                                maxAttempts,
+////                                exception
+////                        );
+////                    }
+//
+//                    if (event != null
+//                            && event.getEvent() != null
+//                            && isTerminalProviderEvent(event.getEvent())) {
+//
+//                        log.info(
+//                                "Terminal inbound call status confirmed. "
+//                                        + "callPublicId={}, providerCallId={}, "
+//                                        + "status={}, attempt={}",
+//                                callPublicId,
+//                                providerCallId,
+//                                event.getEvent(),
+//                                attempt
+//                        );
+//
+//                        /*
+//                         * TelephonyServiceImpl already synchronizes
+//                         * the CallSession when processing this event.
+//                         */
+//                        return;
+//                    }
+//                }
+
+                if (event != null
+                        && event.getEvent() != null
+                        && isTerminalProviderEvent(event.getEvent())) {
+
+                    log.info(
+                            "Terminal inbound call status confirmed. "
+                                    + "callPublicId={}, providerCallId={}, "
+                                    + "status={}, attempt={}",
+                            callPublicId,
+                            providerCallId,
+                            event.getEvent(),
+                            attempt
+                    );
+
+                    /*
+                     * TelephonyServiceImpl already synchronizes
+                     * the CallSession when processing this event.
+                     */
+                    return;
+                }
+
+
+                log.info(
+                        "Inbound call is not yet confirmed terminal. "
+                                + "callPublicId={}, providerCallId={}, "
+                                + "attempt={}/{}",
+                        callPublicId,
+                        providerCallId,
+                        attempt,
+                        maxAttempts
+                );
+
+            } catch (Exception exception) {
+                log.warn(
+                        "Inbound call status reconciliation attempt failed. "
+                                + "callPublicId={}, providerCallId={}, "
+                                + "attempt={}/{}",
+                        callPublicId,
+                        providerCallId,
+                        attempt,
+                        maxAttempts,
+                        exception
+                );
+            }
+
+            if (attempt < maxAttempts) {
+                try {
+                    Thread.sleep(retryDelayMillis);
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+
+                    log.warn(
+                            "Inbound call reconciliation interrupted. "
+                                    + "callPublicId={}, providerCallId={}",
+                            callPublicId,
+                            providerCallId
+                    );
+
+                    return;
+                }
+            }
+        }
+
+        log.warn(
+                "Inbound call status remains unconfirmed after retries. "
+                        + "callPublicId={}, providerCallId={}",
+                callPublicId,
+                providerCallId
+        );
+    }
+
+    /**
+     * Checks whether a provider event represents a terminal call state.
+     *
+     * @param event provider event name
+     * @return true if the event is terminal
+     */
+    private boolean isTerminalProviderEvent(String event) {
+
+        if (event == null || event.isBlank()) {
+            return false;
+        }
+
+        return switch (event.trim().toUpperCase(Locale.ROOT)) {
+            case "COMPLETED",
+                 "ENDED",
+                 "FAILED",
+                 "BUSY",
+                 "NO_ANSWER",
+                 "CANCELLED",
+                 "CANCELED",
+                 "REJECTED" -> true;
+            default -> false;
+        };
+    }
+
 
     /**
      * Marks the inbound Call as failed when processing
@@ -357,6 +720,31 @@ public class InboundExotelWebSocketHandler
                                 callerNumber,
                                 calledNumber
                         );
+
+        // Capture the actual customer leg SID from Exotel START.
+        String customerLegSid = start.getLegSid();
+
+        if (customerLegSid != null && !customerLegSid.isBlank()) {
+
+            call.setProviderCustomerLegSid(customerLegSid.trim());
+
+            call = callRepository.saveAndFlush(call);
+
+            log.info(
+                    "Exotel customer leg SID captured. " +
+                            "providerCallId={}, customerLegSid={}",
+                    providerCallId,
+                    customerLegSid
+            );
+
+        } else {
+
+            log.warn(
+                    "Exotel START event does not contain leg_sid. " +
+                            "providerCallId={}",
+                    providerCallId
+            );
+        }
 
         session.getAttributes().put(
                 InboundTelephonyConstants.ATTRIBUTE_CALL,
@@ -598,13 +986,51 @@ public class InboundExotelWebSocketHandler
             CloseStatus status) {
 
         log.info(
-                "Inbound Exotel WebSocket connection closed. " +
-                        "sessionId={}, statusCode={}, reason={}",
+                "Inbound Exotel WebSocket connection closed. "
+                        + "sessionId={}, statusCode={}, reason={}",
                 session.getId(),
                 status.getCode(),
                 status.getReason()
         );
 
+        Call call = getInboundCall(session);
+
+        if (call != null
+                && call.getPublicId() != null
+                && call.getProviderCallId() != null
+                && !call.getProviderCallId().isBlank()) {
+
+            String callPublicId = call.getPublicId();
+            String providerCallId = call.getProviderCallId();
+
+            log.info(
+                    "Scheduling inbound call reconciliation after "
+                            + "WebSocket closure. "
+                            + "callPublicId={}, providerCallId={}, "
+                            + "closeCode={}",
+                    callPublicId,
+                    providerCallId,
+                    status.getCode()
+            );
+
+            scheduleInboundReconciliation(
+                    callPublicId,
+                    providerCallId,
+                    "WEBSOCKET_CLOSED"
+            );
+
+        } else {
+
+            log.warn(
+                    "Cannot reconcile inbound call after WebSocket closure. "
+                            + "Call details unavailable. sessionId={}",
+                    session.getId()
+            );
+        }
+
+        /*
+         * Preserve the existing shared Voice Gateway cleanup.
+         */
         exotelWebSocketHandler.afterConnectionClosed(
                 session,
                 status
@@ -617,26 +1043,59 @@ public class InboundExotelWebSocketHandler
      * @param session WebSocket session
      * @param exception transport exception
      */
+
     @Override
     public void handleTransportError(
             WebSocketSession session,
             Throwable exception) {
 
-        log.error(
-                "Inbound Exotel WebSocket transport error. " +
-                        "sessionId={}, message={}",
+        log.warn(
+                "Inbound Exotel WebSocket transport error. "
+                        + "sessionId={}, message={}",
                 session.getId(),
                 exception.getMessage(),
                 exception
         );
 
-        markInboundCallFailed(session);
+        Call call = getInboundCall(session);
+
+        if (call != null
+                && call.getPublicId() != null
+                && call.getProviderCallId() != null
+                && !call.getProviderCallId().isBlank()) {
+
+            String callPublicId = call.getPublicId();
+            String providerCallId = call.getProviderCallId();
+
+            log.info(
+                    "Scheduling Exotel status reconciliation after "
+                            + "WebSocket transport error. "
+                            + "callPublicId={}, providerCallId={}",
+                    callPublicId,
+                    providerCallId
+            );
+
+            scheduleInboundReconciliation(
+                    callPublicId,
+                    providerCallId,
+                    "TRANSPORT_ERROR"
+            );
+
+        } else {
+            log.warn(
+                    "Cannot reconcile inbound call after WebSocket "
+                            + "transport error because call details "
+                            + "are missing. sessionId={}",
+                    session.getId()
+            );
+        }
 
         exotelWebSocketHandler.handleTransportError(
                 session,
                 exception
         );
     }
+
 
     /**
      * Retrieves the inbound Call associated with the WebSocket session.

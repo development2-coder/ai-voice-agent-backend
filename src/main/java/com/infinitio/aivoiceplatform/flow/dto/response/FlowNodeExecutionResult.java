@@ -24,5 +24,7 @@ public class FlowNodeExecutionResult {
 
     private boolean transferred;
 
+    private boolean warmTransferPending;
+
     private Map<String, Object> context;
 }

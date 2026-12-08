@@ -96,6 +96,25 @@ public class PhoneNumberController {
         );
     }
 
+    @Operation(summary = "Assign Phone Number to Agent")
+    @PatchMapping("/{publicId}/assign-agent")
+    @RequiresPermission("PHONE_NUMBER_ASSIGN")
+    public ResponseEntity<ApiResponse<PhoneNumberResponse>> assignToAgent(
+            @PathVariable String publicId,
+            @RequestParam String agentPublicId) {
+
+        PhoneNumberResponse response =
+                phoneNumberService.assignToAgent(
+                        publicId,
+                        agentPublicId
+                );
+
+        return ResponseBuilder.success(
+                response,
+                "Phone number assigned to agent successfully."
+        );
+    }
+
     @Operation(summary = "Delete Phone Number")
     @DeleteMapping("/{publicId}")
     @RequiresPermission("PHONE_NUMBER_DELETE")

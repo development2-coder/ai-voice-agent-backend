@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import jakarta.annotation.PreDestroy;
 
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
-
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +60,14 @@ public class VoiceGatewayWebSocketSessionRegistry {
 
     private final Map<String, ByteArrayOutputStream>
             outboundAudioBuffers =
+            new ConcurrentHashMap<>();
+
+    /**
+     * Tracks whether outbound audio has passed the startup buffer
+     * for each active call.
+     */
+    private final Map<String, AtomicBoolean>
+            outboundAudioPlaybackStarted =
             new ConcurrentHashMap<>();
 
     private final Map<String, String>
@@ -164,6 +172,8 @@ public class VoiceGatewayWebSocketSessionRegistry {
         streamIds.remove(
                 callId
         );
+
+        outboundAudioPlaybackStarted.remove(callId);
 
         ByteArrayOutputStream buffer =
                 outboundAudioBuffers.remove(
@@ -314,14 +324,26 @@ public class VoiceGatewayWebSocketSessionRegistry {
             return;
         }
 
-        WebSocketSession session =
-                getOpenSession(
-                        callId
-                );
+        WebSocketSession session = getOpenSession(callId);
 
         if (session == null) {
+            log.error(
+                    "Cannot send TTS audio: no open Exotel WebSocket session. "
+                            + "callId={}, streamId={}, audioBytes={}",
+                    callId,
+                    streamId,
+                    audioBytes.length
+            );
             return;
         }
+
+        log.info(
+                "TTS_OUTBOUND_CHUNK: callId={}, streamId={}, bytes={}, contentType={}",
+                callId,
+                streamId,
+                audioBytes.length,
+                contentType
+        );
 
         try {
 
@@ -339,12 +361,58 @@ public class VoiceGatewayWebSocketSessionRegistry {
                         audioBytes
                 );
 
+
                 int chunkSize =
                         ExotelWebSocketConstants
                                 .OUTBOUND_AUDIO_CHUNK_SIZE_BYTES;
 
                 byte[] allAudio =
                         buffer.toByteArray();
+
+                /*
+                 * Wait for two complete packets before starting playback.
+                 *
+                 * For Linear16 mono PCM at 8 kHz:
+                 * 3200 bytes = 200 ms
+                 * 6400 bytes = 400 ms
+                 *
+                 * Once playback starts, subsequent complete packets are
+                 * scheduled immediately according to the existing packet pacing.
+                 */
+                int startupBufferBytes = chunkSize * 2;
+
+                AtomicBoolean playbackStarted =
+                        outboundAudioPlaybackStarted.computeIfAbsent(
+                                callId,
+                                key -> new AtomicBoolean(false)
+                        );
+
+                if (!playbackStarted.get()
+                        && allAudio.length < startupBufferBytes) {
+
+                    log.debug(
+                            "Waiting for outbound TTS startup buffer. " +
+                                    "callId={}, bufferedBytes={}, requiredBytes={}",
+                            callId,
+                            allAudio.length,
+                            startupBufferBytes
+                    );
+
+                    return;
+                }
+
+                if (!playbackStarted.get()) {
+
+                    playbackStarted.set(true);
+
+                    log.debug(
+                            "Outbound TTS startup buffer ready. " +
+                                    "callId={}, bufferedBytes={}, startupBufferBytes={}",
+                            callId,
+                            allAudio.length,
+                            startupBufferBytes
+                    );
+                }
 
                 int sendableBytes =
                         (allAudio.length / chunkSize)
@@ -353,6 +421,7 @@ public class VoiceGatewayWebSocketSessionRegistry {
                 if (sendableBytes <= 0) {
                     return;
                 }
+
 
                 int chunkCount =
                         sendableBytes / chunkSize;
@@ -730,6 +799,8 @@ public class VoiceGatewayWebSocketSessionRegistry {
                         callId
                 );
 
+        outboundAudioPlaybackStarted.remove(callId);
+
         if (buffer != null) {
 
             byte[] remainingAudio;
@@ -742,42 +813,75 @@ public class VoiceGatewayWebSocketSessionRegistry {
                 buffer.reset();
             }
 
+
             if (remainingAudio.length > 0) {
 
                 int chunkSize =
                         ExotelWebSocketConstants
                                 .OUTBOUND_AUDIO_CHUNK_SIZE_BYTES;
 
-                byte[] finalChunk =
-                        new byte[chunkSize];
+                int packetCount =
+                        (remainingAudio.length + chunkSize - 1)
+                                / chunkSize;
 
-                System.arraycopy(
-                        remainingAudio,
-                        0,
-                        finalChunk,
-                        0,
-                        Math.min(
-                                remainingAudio.length,
-                                finalChunk.length
-                        )
-                );
+                for (int packetIndex = 0;
+                     packetIndex < packetCount;
+                     packetIndex++) {
 
-                scheduleAudioChunk(
+                    int offset = packetIndex * chunkSize;
+
+                    int bytesToCopy =
+                            Math.min(
+                                    chunkSize,
+                                    remainingAudio.length - offset
+                            );
+
+                    /*
+                     * Each outbound packet has the configured packet size.
+                     * The final packet is zero-padded when it is partial.
+                     */
+                    byte[] audioPacket = new byte[chunkSize];
+
+                    System.arraycopy(
+                            remainingAudio,
+                            offset,
+                            audioPacket,
+                            0,
+                            bytesToCopy
+                    );
+
+                    scheduleAudioChunk(
+                            callId,
+                            streamId,
+                            audioPacket,
+                            contentType
+                    );
+
+                    log.debug(
+                            "Final TTS audio packet queued. " +
+                                    "callId={}, streamId={}, packetIndex={}, " +
+                                    "packetCount={}, actualAudioBytes={}, " +
+                                    "packetSizeBytes={}, padded={}",
+                            callId,
+                            streamId,
+                            packetIndex + 1,
+                            packetCount,
+                            bytesToCopy,
+                            chunkSize,
+                            bytesToCopy < chunkSize
+                    );
+                }
+
+                log.info(
+                        "Final TTS audio flush queued. " +
+                                "callId={}, streamId={}, totalAudioBytes={}, packetCount={}",
                         callId,
                         streamId,
-                        finalChunk,
-                        contentType
-                );
-
-                log.debug(
-                        "Final TTS audio packet queued. " +
-                                "callId={}, streamId={}, " +
-                                "remainingAudioBytes={}",
-                        callId,
-                        streamId,
-                        remainingAudio.length
+                        remainingAudio.length,
+                        packetCount
                 );
             }
+
         }
 
         /*
@@ -889,9 +993,32 @@ public class VoiceGatewayWebSocketSessionRegistry {
                 payload.length()
         );
 
+        log.info(
+                "EXOTEL AUDIO PACKET SENT. " +
+                        "callId={}, streamId={}, sessionId={}, " +
+                        "timestamp={}, audioBytes={}, base64Length={}, " +
+                        "contentType={}, payloadBytes={}",
+                callId,
+                streamId,
+                session.getId(),
+                java.time.Instant.now(),
+                audioChunk.length,
+                audioBase64.length(),
+                contentType,
+                payload.length()
+        );
+
         sendText(
                 session,
                 payload
+        );
+
+        log.info(
+                "EXOTEL OUTBOUND AUDIO SENT. "
+                        + "callId={}, streamId={}, audioBytes={}",
+                callId,
+                streamId,
+                audioChunk.length
         );
 
         log.debug(
@@ -926,6 +1053,14 @@ public class VoiceGatewayWebSocketSessionRegistry {
             return;
         }
 
+        log.info(
+                "EXOTEL AUDIO CLEAR REQUESTED. " +
+                        "callId={}, streamId={}, timestamp={}",
+                callId,
+                streamId,
+                java.time.Instant.now()
+        );
+
         AtomicLong generation =
                 audioGeneration.computeIfAbsent(
                         callId,
@@ -933,6 +1068,8 @@ public class VoiceGatewayWebSocketSessionRegistry {
                 );
 
         generation.incrementAndGet();
+
+        outboundAudioPlaybackStarted.remove(callId);
 
         nextAudioSendNanos.put(
                 callId,

@@ -52,9 +52,20 @@ public interface FlowNodeRepository
 
 
     // =========================================================
-    // FIND BY FLOW + NODE KEY
-    // =========================================================
+// FIND BY FLOW + NODE KEY
+// =========================================================
 
+    /**
+     * Finds a node by Flow and node key regardless of deletion status.
+     */
+    Optional<FlowNode> findByFlowIdAndNodeKey(
+            Long flowId,
+            String nodeKey
+    );
+
+    /**
+     * Finds an active or deleted node by Flow and node key.
+     */
     Optional<FlowNode> findByFlowIdAndNodeKeyAndIsDeleted(
             Long flowId,
             String nodeKey,
@@ -63,9 +74,20 @@ public interface FlowNodeRepository
 
 
     // =========================================================
-    // CHECK DUPLICATE NODE KEY
-    // =========================================================
+// CHECK DUPLICATE NODE KEY
+// =========================================================
 
+    /**
+     * Checks whether a node key exists regardless of deletion status.
+     */
+    boolean existsByFlowIdAndNodeKey(
+            Long flowId,
+            String nodeKey
+    );
+
+    /**
+     * Checks whether a node key exists for a particular deletion status.
+     */
     boolean existsByFlowIdAndNodeKeyAndIsDeleted(
             Long flowId,
             String nodeKey,

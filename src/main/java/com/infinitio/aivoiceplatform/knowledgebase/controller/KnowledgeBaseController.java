@@ -30,7 +30,7 @@ public class KnowledgeBaseController {
     private final KnowledgeBaseService knowledgeBaseService;
 
     @Operation(summary = "Create Knowledge Base")
-    @RequiresPermission("KNOWLEDGE_BASE_CREATE")
+    @RequiresPermission("KNOWLEDGEBASE_CREATE")
     @PostMapping
     public ResponseEntity<ApiResponse<KnowledgeBaseResponse>> create(
             @Valid @RequestBody CreateKnowledgeBaseRequest request) {
@@ -47,7 +47,7 @@ public class KnowledgeBaseController {
     }
 
     @Operation(summary = "Update Knowledge Base")
-    @RequiresPermission("KNOWLEDGE_BASE_UPDATE")
+    @RequiresPermission("KNOWLEDGEBASE_UPDATE")
     @PutMapping
     public ResponseEntity<ApiResponse<KnowledgeBaseResponse>> update(
             @Valid @RequestBody UpdateKnowledgeBaseRequest request) {
@@ -67,7 +67,7 @@ public class KnowledgeBaseController {
     }
 
     @Operation(summary = "Get Knowledge Base")
-    @RequiresPermission("KNOWLEDGE_BASE_VIEW")
+    @RequiresPermission("KNOWLEDGEBASE_VIEW")
     @GetMapping("/{publicId}")
     public ResponseEntity<ApiResponse<KnowledgeBaseResponse>> getByPublicId(
             @PathVariable String publicId) {
@@ -84,7 +84,7 @@ public class KnowledgeBaseController {
     }
 
     @Operation(summary = "Get All Knowledge Bases")
-    @RequiresPermission("KNOWLEDGE_BASE_VIEW")
+    @RequiresPermission("KNOWLEDGEBASE_VIEW")
     @GetMapping
     public ResponseEntity<
             ApiResponse<PageResponse<KnowledgeBaseResponse>>>
@@ -102,7 +102,7 @@ public class KnowledgeBaseController {
     }
 
     @Operation(summary = "Delete Knowledge Base")
-    @RequiresPermission("KNOWLEDGE_BASE_DELETE")
+    @RequiresPermission("KNOWLEDGEBASE_DELETE")
     @DeleteMapping("/{publicId}")
     public ResponseEntity<ApiResponse<Void>> delete(
             @PathVariable String publicId) {
@@ -118,7 +118,7 @@ public class KnowledgeBaseController {
     }
 
     @Operation(summary = "Activate Knowledge Base")
-    @RequiresPermission("KNOWLEDGE_BASE_UPDATE")
+    @RequiresPermission("KNOWLEDGEBASE_UPDATE")
     @PatchMapping("/{publicId}/activate")
     public ResponseEntity<ApiResponse<Void>> activate(
             @PathVariable String publicId) {
@@ -134,7 +134,7 @@ public class KnowledgeBaseController {
     }
 
     @Operation(summary = "Deactivate Knowledge Base")
-    @RequiresPermission("KNOWLEDGE_BASE_UPDATE")
+    @RequiresPermission("KNOWLEDGEBASE_UPDATE")
     @PatchMapping("/{publicId}/deactivate")
     public ResponseEntity<ApiResponse<Void>> deactivate(
             @PathVariable String publicId) {

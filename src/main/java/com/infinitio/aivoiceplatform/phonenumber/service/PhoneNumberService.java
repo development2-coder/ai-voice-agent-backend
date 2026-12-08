@@ -35,4 +35,9 @@ public interface PhoneNumberService {
     void activate(String publicId);
 
     void deactivate(String publicId);
+
+    PhoneNumberResponse assignToAgent(
+            String publicId,
+            String agentPublicId
+    );
 }

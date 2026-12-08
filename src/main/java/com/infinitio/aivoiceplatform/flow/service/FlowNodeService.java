@@ -41,6 +41,19 @@ public interface FlowNodeService {
     );
 
     /**
+     * Persists a node submitted by the Flow Builder workspace.
+     *
+     * If its key already exists in this Flow, updates or restores
+     * that record instead of inserting a duplicate node key.
+     *
+     * @param request workspace node data
+     * @return persisted node
+     */
+    FlowNodeResponse saveWorkspaceNode(
+            AddFlowNodeRequest request
+    );
+
+    /**
      * Updates an existing Flow node.
      *
      * @param request node update request

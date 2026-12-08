@@ -20,7 +20,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.infinitio.aivoiceplatform.telephony.config.TelephonyMediaProperties;
 import java.time.LocalDateTime;
-
+import com.infinitio.aivoiceplatform.aidialer.constant.DialerStatus;
+import com.infinitio.aivoiceplatform.aidialer.repository.AiDialerRepository;
+import com.infinitio.aivoiceplatform.aidialer.service.DialerCallLifecycleService;
+import com.infinitio.aivoiceplatform.call.repository.CallRepository;
+import java.time.LocalDateTime;
 /**
  * Service responsible for initiating queued Dialer Calls
  * through the configured telephony provider.
@@ -76,6 +80,12 @@ public class DialerCallInitiationServiceImpl
 
     private final TenantAccessService tenantAccessService;
 
+    private final AiDialerRepository aiDialerRepository;
+
+    private final CallRepository callRepository;
+
+    private final DialerCallLifecycleService dialerCallLifecycleService;
+
     /**
      * Initiates a queued Dialer Call.
      *
@@ -116,6 +126,8 @@ public class DialerCallInitiationServiceImpl
                         + "dialerCallPublicId={}",
                 dialerCallPublicId
         );
+
+
 
         validatePublicId(
                 dialerCallPublicId
@@ -245,6 +257,66 @@ public class DialerCallInitiationServiceImpl
                 fromNumber
         );
 
+
+        /*
+         * Prevent calls from being initiated outside the campaign window.
+         */
+        if (call.getDialer() != null
+                && call.getDialer().getScheduledEndAt() != null
+                && !LocalDateTime.now().isBefore(
+                call.getDialer().getScheduledEndAt())) {
+
+            log.info(
+                    "Skipping outbound call because campaign window has ended. "
+                            + "dialerCallPublicId={}, scheduledEndAt={}, now={}",
+                    call.getPublicId(),
+                    call.getDialer().getScheduledEndAt(),
+                    LocalDateTime.now()
+            );
+
+            dialerCallLifecycleService.updateStatus(
+                    call,
+                    CallAttemptStatus.CANCELLED
+            );
+
+            var dialer = call.getDialer();
+
+            if (dialer.getStatus() != DialerStatus.COMPLETED) {
+                dialer.setStatus(DialerStatus.COMPLETED);
+                dialer.setCompletedAt(LocalDateTime.now());
+                aiDialerRepository.save(dialer);
+            }
+
+            return dialerCallService.getByPublicId(
+                    call.getPublicId()
+            );
+        }
+
+        /*
+         * Do not initiate calls when the dialer has been paused,
+         * stopped, completed, or otherwise is not running.
+         */
+        if (call.getDialer() != null
+                && call.getDialer().getStatus() != DialerStatus.RUNNING) {
+
+            log.info(
+                    "Skipping outbound call because dialer is not RUNNING. "
+                            + "dialerCallPublicId={}, dialerStatus={}",
+                    call.getPublicId(),
+                    call.getDialer().getStatus()
+            );
+
+            dialerCallLifecycleService.updateStatus(
+                    call,
+                    CallAttemptStatus.CANCELLED
+            );
+
+            return dialerCallService.getByPublicId(
+                    call.getPublicId()
+            );
+        }
+
+
         /*
          * ---------------------------------------------------------
          * STEP 6: Mark DialerCall as DIALING.
@@ -365,6 +437,57 @@ public class DialerCallInitiationServiceImpl
                     dialingCall.getPublicId(),
                     dialingCall.getPhoneNumber()
             );
+
+
+            /*
+             * Re-check the end time immediately before contacting Exotel.
+             * This closes the race where call preparation crosses the
+             * campaign's scheduled end time.
+             */
+            LocalDateTime providerRequestTime = LocalDateTime.now();
+
+            if (dialingCall.getDialer().getScheduledEndAt() != null
+                    && !providerRequestTime.isBefore(
+                    dialingCall.getDialer().getScheduledEndAt())) {
+
+                log.info(
+                        "Preventing Exotel call because campaign window expired "
+                                + "during call preparation. dialerCallPublicId={}, "
+                                + "scheduledEndAt={}, now={}",
+                        dialingCall.getPublicId(),
+                        dialingCall.getDialer().getScheduledEndAt(),
+                        providerRequestTime
+                );
+
+                dialerCallLifecycleService.updateStatus(
+                        dialingCall,
+                        CallAttemptStatus.CANCELLED
+                );
+
+                callRepository.findByPublicId(callPublicId)
+                        .ifPresent(platformCall -> {
+                            platformCall.setStatus("CANCELLED");
+                            platformCall.setEndedAt(providerRequestTime);
+                            platformCall.setDurationSeconds(0);
+                            platformCall.setFailureReason(
+                                    "Campaign scheduling window has ended."
+                            );
+                            callRepository.save(platformCall);
+                        });
+
+                var dialer = dialingCall.getDialer();
+
+                if (dialer.getStatus() != DialerStatus.COMPLETED) {
+                    dialer.setStatus(DialerStatus.COMPLETED);
+                    dialer.setCompletedAt(providerRequestTime);
+                    aiDialerRepository.save(dialer);
+                }
+
+                return dialerCallService.getByPublicId(
+                        dialingCall.getPublicId()
+                );
+            }
+
 
             ProviderCallResponseDto providerResponse =
                     telephonyService

@@ -242,7 +242,7 @@ public class RoleMenuController {
             summary = "Get Menus Assigned to a Role"
     )
     @GetMapping("/role/{rolePublicId}")
-    @PreAuthorize("hasPermission(null, 'ROLE_MENU_VIEW')")
+    @PreAuthorize("hasAuthority('SUPER_ADMIN') or hasAuthority('ADMIN')")
     public ResponseEntity<ApiResponse<List<RoleMenuResponse>>> getByRolePublicId(
             @PathVariable String rolePublicId) {
 

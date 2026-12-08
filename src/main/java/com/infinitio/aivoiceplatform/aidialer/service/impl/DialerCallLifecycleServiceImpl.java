@@ -10,7 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import java.time.Duration;
 import java.time.LocalDateTime;
 
 /**
@@ -41,13 +41,42 @@ public class DialerCallLifecycleServiceImpl
             return;
         }
 
+        CallAttemptStatus currentStatus = call.getStatus();
+
+        boolean currentStatusIsTerminal =
+                currentStatus == CallAttemptStatus.NO_ANSWER
+                        || currentStatus == CallAttemptStatus.BUSY
+                        || currentStatus == CallAttemptStatus.FAILED
+                        || currentStatus == CallAttemptStatus.CANCELLED
+                        || currentStatus == CallAttemptStatus.REJECTED
+                        || currentStatus == CallAttemptStatus.COMPLETED;
+
+        boolean incomingStatusIsNonTerminal =
+                status == CallAttemptStatus.PENDING
+                        || status == CallAttemptStatus.QUEUED
+                        || status == CallAttemptStatus.DIALING
+                        || status == CallAttemptStatus.RINGING
+                        || status == CallAttemptStatus.ANSWERED
+                        || status == CallAttemptStatus.IN_PROGRESS;
+
+        if (currentStatusIsTerminal && incomingStatusIsNonTerminal) {
+            log.warn(
+                    "Ignoring non-terminal status update for terminal dialer call. "
+                            + "dialerCallPublicId={}, currentStatus={}, incomingStatus={}",
+                    call.getPublicId(),
+                    currentStatus,
+                    status
+            );
+
+            return;
+        }
+
         call.setStatus(status);
 
         updateTimestamps(
                 call,
                 status
         );
-
         DialerCall savedCall =
                 dialerCallRepository.save(
                         call
@@ -97,34 +126,62 @@ public class DialerCallLifecycleServiceImpl
             Integer durationSeconds,
             String hangupReason) {
 
+
         if (call == null) {
             return;
         }
 
-        LocalDateTime now =
-                LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now();
 
-        call.setStatus(
-                CallAttemptStatus.COMPLETED
-        );
-
+        call.setStatus(CallAttemptStatus.COMPLETED);
         call.setEndedAt(now);
+
+        /*
+         * Prefer the actual answer time because the connected-call
+         * duration should not include time spent ringing.
+         *
+         * If answeredAt is unavailable, use startedAt as a fallback.
+         */
+        LocalDateTime durationStart = call.getAnsweredAt() != null
+                ? call.getAnsweredAt()
+                : call.getStartedAt();
+
+        Integer resolvedDuration = durationSeconds;
+
+        /*
+         * Calculate the duration when the provider did not supply it.
+         */
+        if (resolvedDuration == null && durationStart != null) {
+
+            long elapsedSeconds = Duration.between(
+                    durationStart,
+                    now
+            ).getSeconds();
+
+            resolvedDuration = (int) Math.min(
+                    Math.max(elapsedSeconds, 0L),
+                    Integer.MAX_VALUE
+            );
+        }
+
+        /*
+         * Never leave the duration null for a completed call.
+         * A zero duration is used when no usable start timestamp exists.
+         */
         call.setDurationSeconds(
-                durationSeconds
+                resolvedDuration == null ? 0 : resolvedDuration
         );
-        call.setHangupReason(
-                hangupReason
-        );
+
+        call.setHangupReason(hangupReason);
 
         DialerCall savedCall =
-                dialerCallRepository.save(
-                        call
-                );
+                dialerCallRepository.save(call);
 
         synchronizeCampaignContact(
                 savedCall,
                 CallAttemptStatus.COMPLETED
         );
+
     }
 
     @Override

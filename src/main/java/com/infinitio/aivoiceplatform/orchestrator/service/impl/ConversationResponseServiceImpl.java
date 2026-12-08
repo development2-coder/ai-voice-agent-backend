@@ -133,6 +133,9 @@ public class ConversationResponseServiceImpl
                         .transferred(
                                 execution.isTransferred()
                         )
+                        .warmTransferPending(
+                                execution.isWarmTransferPending()
+                        )
                         .completed(
                                 execution.isCompleted()
                         )
@@ -214,50 +217,52 @@ public class ConversationResponseServiceImpl
      * @param execution Flow execution result
      * @return runtime action
      */
-    private String resolveAction(
-            FlowExecutionResult execution) {
+    private String resolveAction(FlowExecutionResult execution) {
 
         if (execution.isCompleted()) {
+            return ConversationOrchestratorConstants.ACTION_END;
+        }
 
-            return ConversationOrchestratorConstants
-                    .ACTION_END;
+        if (execution.isWarmTransferPending()) {
+            return ConversationOrchestratorConstants.ACTION_WARM_TRANSFER_PENDING;
         }
 
         if (execution.isTransferred()) {
-
-            return ConversationOrchestratorConstants
-                    .ACTION_TRANSFER;
+            return ConversationOrchestratorConstants.ACTION_TRANSFER;
         }
 
         if (execution.isWaitingForApi()) {
-
-            return ConversationOrchestratorConstants
-                    .ACTION_WAIT_FOR_API;
+            return ConversationOrchestratorConstants.ACTION_WAIT_FOR_API;
         }
 
         if (execution.isWaitingForAi()) {
-
-            return ConversationOrchestratorConstants
-                    .ACTION_WAIT_FOR_AI;
+            return ConversationOrchestratorConstants.ACTION_WAIT_FOR_AI;
         }
 
         if (execution.isWaitingForTimer()) {
+            return ConversationOrchestratorConstants.ACTION_WAIT_FOR_TIMER;
+        }
 
-            return ConversationOrchestratorConstants
-                    .ACTION_WAIT_FOR_TIMER;
+        /*
+         * IMPORTANT:
+         * If USER_INPUT has a question to speak,
+         * speak that question before listening.
+         */
+        if (execution.isWaitingForInput()
+                && execution.getOutputText() != null
+                && !execution.getOutputText().isBlank()) {
+
+            return ConversationOrchestratorConstants.ACTION_SPEAK;
         }
 
         if (execution.isWaitingForInput()) {
-
-            return ConversationOrchestratorConstants
-                    .ACTION_LISTEN;
+            return ConversationOrchestratorConstants.ACTION_LISTEN;
         }
 
         if (execution.getOutputText() != null
                 && !execution.getOutputText().isBlank()) {
 
-            return ConversationOrchestratorConstants
-                    .ACTION_SPEAK;
+            return ConversationOrchestratorConstants.ACTION_SPEAK;
         }
 
         return execution.getAction();

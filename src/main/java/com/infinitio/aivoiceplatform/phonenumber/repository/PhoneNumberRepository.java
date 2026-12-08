@@ -79,4 +79,16 @@ public interface PhoneNumberRepository
      * @return true if it exists
      */
     boolean existsByProviderNumberId(String providerNumberId);
+
+    Page<PhoneNumber> findByTenant_IdAndIsDeleted(
+            Long tenantId,
+            Integer isDeleted,
+            Pageable pageable
+    );
+
+    Optional<PhoneNumber> findByPublicIdAndTenant_IdAndIsDeleted(
+            String publicId,
+            Long tenantId,
+            Integer isDeleted
+    );
 }

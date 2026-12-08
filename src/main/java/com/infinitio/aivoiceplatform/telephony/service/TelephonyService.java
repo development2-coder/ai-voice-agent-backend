@@ -103,4 +103,17 @@ public interface TelephonyService {
             String providerCode,
             NumberSearchRequestDto request
     );
+
+    /**
+     * Reconciles the stored call state with the provider's current
+     * call details.
+     *
+     * @param providerCode telephony provider code
+     * @param providerCallId provider-specific call identifier
+     * @return normalized provider event, or null when unavailable
+     */
+    NormalizedCallEventDto reconcileCallStatus(
+            String providerCode,
+            String providerCallId
+    );
 }

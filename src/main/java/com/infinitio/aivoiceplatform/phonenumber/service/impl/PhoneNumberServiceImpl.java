@@ -6,6 +6,8 @@ import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import com.infinitio.aivoiceplatform.common.dto.PageResponse;
 import com.infinitio.aivoiceplatform.exception.BadRequestException;
 import com.infinitio.aivoiceplatform.exception.ForbiddenException;
+import com.infinitio.aivoiceplatform.organization.tenant.entity.Tenant;
+import com.infinitio.aivoiceplatform.organization.tenant.validator.TenantValidator;
 import com.infinitio.aivoiceplatform.phonenumber.constant.PhoneNumberMessages;
 import com.infinitio.aivoiceplatform.phonenumber.dto.request.CreatePhoneNumberRequest;
 import com.infinitio.aivoiceplatform.phonenumber.dto.request.UpdatePhoneNumberRequest;
@@ -48,6 +50,8 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
 
     private final TenantAccessService tenantAccessService;
 
+    private final TenantValidator tenantValidator;
+
     /**
      * Creates a phone number for an accessible agent.
      *
@@ -58,26 +62,39 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
     public PhoneNumberResponse create(
             CreatePhoneNumberRequest request) {
 
+        if (!tenantAccessService.isSuperAdmin()) {
+            throw new ForbiddenException(
+                    "Only SUPER_ADMIN can register phone numbers."
+            );
+        }
+
         phoneNumberValidator.validateForCreate(request);
 
-        Agent agent = agentValidator.validateAndGet(
-                request.getAgentPublicId()
-        );
+        if (request.getTenantPublicId() == null
+                || request.getTenantPublicId().isBlank()) {
+            throw new BadRequestException(
+                    "Client is required."
+            );
+        }
 
-        tenantAccessService.validateAgentAccess(agent);
+        Tenant tenant = tenantValidator.validateAndGet(
+                request.getTenantPublicId().trim()
+        );
 
         PhoneNumber phoneNumber =
                 phoneNumberMapper.toEntity(request);
 
-        phoneNumber.setAgent(agent);
+        phoneNumber.setTenant(tenant);
+        phoneNumber.setAgent(null);
         phoneNumber.setCreatedBy(requireCurrentUserId());
 
         PhoneNumber savedPhoneNumber =
                 phoneNumberRepository.save(phoneNumber);
 
         log.info(
-                "Phone number created. Public ID: {}",
-                savedPhoneNumber.getPublicId()
+                "Phone number created for tenant. Public ID: {}, Tenant: {}",
+                savedPhoneNumber.getPublicId(),
+                tenant.getPublicId()
         );
 
         return phoneNumberMapper.toResponse(savedPhoneNumber);
@@ -100,37 +117,52 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
             );
         }
 
+        if (!tenantAccessService.isSuperAdmin()) {
+            throw new ForbiddenException(
+                    "Only SUPER_ADMIN can update phone numbers."
+            );
+        }
+
+        phoneNumberValidator.validateForUpdate(request);
+
         PhoneNumber existingPhoneNumber =
                 phoneNumberValidator.validateAndGet(
                         request.getPublicId()
                 );
 
-        tenantAccessService.validateAgentAccess(
-                existingPhoneNumber.getAgent()
+        Tenant targetTenant = tenantValidator.validateAndGet(
+                request.getTenantPublicId().trim()
         );
 
-        phoneNumberValidator.validateForUpdate(request);
+        Tenant existingTenant = existingPhoneNumber.getTenant();
 
-        Agent targetAgent = agentValidator.validateAndGet(
-                request.getAgentPublicId()
-        );
-
-        tenantAccessService.validateAgentAccess(targetAgent);
+        boolean tenantChanged =
+                existingTenant == null
+                        || !existingTenant.getId()
+                        .equals(targetTenant.getId());
 
         phoneNumberMapper.updateEntity(
                 request,
                 existingPhoneNumber
         );
 
-        existingPhoneNumber.setAgent(targetAgent);
+        existingPhoneNumber.setTenant(targetTenant);
+
+        // An agent belonging to the old client must not remain assigned
+        // after the phone number is allocated to a different client.
+        if (tenantChanged) {
+            existingPhoneNumber.setAgent(null);
+        }
+
         existingPhoneNumber.setUpdatedBy(requireCurrentUserId());
 
         PhoneNumber savedPhoneNumber =
                 phoneNumberRepository.save(existingPhoneNumber);
 
         log.info(
-                "Phone number updated. Public ID: {}",
-                savedPhoneNumber.getPublicId()
+                "Phone number updated. Public ID: {}, Tenant: {}",
+                savedPhoneNumber.getPublicId(),
+                targetTenant.getPublicId()
         );
 
         return phoneNumberMapper.toResponse(savedPhoneNumber);
@@ -149,9 +181,11 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
         PhoneNumber phoneNumber =
                 phoneNumberValidator.validateAndGet(publicId);
 
-        tenantAccessService.validateAgentAccess(
-                phoneNumber.getAgent()
-        );
+//        tenantAccessService.validateAgentAccess(
+//                phoneNumber.getAgent()
+//        );
+
+        validatePhoneNumberAccess(phoneNumber);
 
         return phoneNumberMapper.toResponse(phoneNumber);
     }
@@ -203,13 +237,12 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
                 );
             }
 
-            result =
-                    phoneNumberRepository
-                            .findByAgent_Tenant_IdAndIsDeleted(
-                                    tenantId,
-                                    NOT_DELETED,
-                                    pageable
-                            );
+            result = phoneNumberRepository
+                    .findByTenant_IdAndIsDeleted(
+                            tenantId,
+                            NOT_DELETED,
+                            pageable
+                    );
         }
 
         return PageResponse.<PhoneNumberResponse>builder()
@@ -226,6 +259,52 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
                 .first(result.isFirst())
                 .last(result.isLast())
                 .build();
+    }
+
+    @Override
+    public PhoneNumberResponse assignToAgent(
+            String publicId,
+            String agentPublicId) {
+
+        if (agentPublicId == null || agentPublicId.isBlank()) {
+            throw new BadRequestException(
+                    "Agent is required."
+            );
+        }
+
+        PhoneNumber phoneNumber =
+                phoneNumberValidator.validateAndGet(publicId);
+
+        validatePhoneNumberAccess(phoneNumber);
+
+        Agent agent = agentValidator.validateAndGet(
+                agentPublicId.trim()
+        );
+
+        tenantAccessService.validateAgentAccess(agent);
+
+        if (phoneNumber.getTenant() == null
+                || agent.getTenant() == null
+                || !phoneNumber.getTenant().getId()
+                .equals(agent.getTenant().getId())) {
+            throw new ForbiddenException(
+                    "You can assign only phone numbers allocated to your client."
+            );
+        }
+
+        phoneNumber.setAgent(agent);
+        phoneNumber.setUpdatedBy(requireCurrentUserId());
+
+        PhoneNumber savedPhoneNumber =
+                phoneNumberRepository.save(phoneNumber);
+
+        log.info(
+                "Phone number {} assigned to agent {}",
+                savedPhoneNumber.getPublicId(),
+                agent.getPublicId()
+        );
+
+        return phoneNumberMapper.toResponse(savedPhoneNumber);
     }
 
     /**
@@ -288,16 +367,52 @@ public class PhoneNumberServiceImpl implements PhoneNumberService {
      * @param publicId phone-number public ID
      * @return authorized phone number
      */
-    private PhoneNumber getAuthorizedPhoneNumber(String publicId) {
+    private PhoneNumber getAuthorizedPhoneNumber(
+            String publicId) {
 
         PhoneNumber phoneNumber =
                 phoneNumberValidator.validateAndGet(publicId);
 
-        tenantAccessService.validateAgentAccess(
-                phoneNumber.getAgent()
-        );
+        validatePhoneNumberAccess(phoneNumber);
 
         return phoneNumber;
+    }
+
+    private void validatePhoneNumberAccess(
+            PhoneNumber phoneNumber) {
+
+        if (tenantAccessService.isSuperAdmin()) {
+            return;
+        }
+
+        Long currentTenantId =
+                tenantAccessService.getCurrentTenantId();
+
+        if (currentTenantId == null
+                || phoneNumber.getTenant() == null
+                || !currentTenantId.equals(
+                phoneNumber.getTenant().getId())) {
+            throw new ForbiddenException(
+                    "You cannot access a phone number allocated to another client."
+            );
+        }
+    }
+
+    private void validatePhoneNumberTenant(
+            PhoneNumber phoneNumber,
+            Agent agent) {
+
+        if (phoneNumber == null
+                || phoneNumber.getTenant() == null
+                || agent == null
+                || agent.getTenant() == null
+                || !phoneNumber.getTenant().getId()
+                .equals(agent.getTenant().getId())) {
+
+            throw new ForbiddenException(
+                    "The selected phone number is not allocated to this client."
+            );
+        }
     }
 
     /**

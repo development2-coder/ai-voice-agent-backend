@@ -102,7 +102,34 @@ public interface AiDialerMapper {
             target = "campaignContactPublicId",
             source = "campaignContact.publicId"
     )
+    @Mapping(
+            target = "duration",
+            expression = "java(formatDuration(entity.getDurationSeconds()))"
+    )
     DialerCallResponse toCallResponse(
             DialerCall entity
     );
+
+
+    /**
+     * Formats seconds as HH:mm:ss for frontend display.
+     *
+     * @param seconds duration in seconds
+     * @return formatted duration, or null if duration is unavailable
+     */
+    default String formatDuration(Integer seconds) {
+
+        if (seconds == null) {
+            return null;
+        }
+
+        long safeSeconds = Math.max(seconds, 0);
+
+        return String.format(
+                "%02d:%02d:%02d",
+                safeSeconds / 3600L,
+                (safeSeconds % 3600L) / 60L,
+                safeSeconds % 60L
+        );
+    }
 }

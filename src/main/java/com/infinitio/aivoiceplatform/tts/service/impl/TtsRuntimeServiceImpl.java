@@ -3,6 +3,7 @@ package com.infinitio.aivoiceplatform.tts.service.impl;
 import java.util.List;
 import java.util.Map;
 
+import com.infinitio.aivoiceplatform.aiprovider.service.AiProviderRuntimeResolver;
 import org.springframework.stereotype.Service;
 
 import com.infinitio.aivoiceplatform.exception.BadRequestException;
@@ -16,7 +17,7 @@ import com.infinitio.aivoiceplatform.tts.provider.TtsProvider;
 import com.infinitio.aivoiceplatform.tts.service.TtsAudioStorageService;
 import com.infinitio.aivoiceplatform.tts.service.TtsRuntimeService;
 import com.infinitio.aivoiceplatform.tts.streaming.TtsAudioStreamListener;
-
+import com.infinitio.aivoiceplatform.aiprovider.dto.runtime.ResolvedAiProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -32,9 +33,11 @@ import lombok.extern.slf4j.Slf4j;
 public class TtsRuntimeServiceImpl
         implements TtsRuntimeService {
 
-    private final TtsProvider ttsProvider;
+    //private final TtsProvider ttsProvider;
 
     private final TtsProperties ttsProperties;
+
+    private final AiProviderRuntimeResolver aiProviderRuntimeResolver;
 
     private final TtsAudioStorageService
             ttsAudioStorageService;
@@ -112,15 +115,74 @@ public class TtsRuntimeServiceImpl
                     request.getLanguage()
             );
 
-            validateSpeaker(
-                    request.getSpeaker()
-            );
-
             validateTextSize(
                     request.getText()
             );
 
-            validateProvider();
+// Resolve the provider before validating the selected voice.
+            ResolvedAiProvider<TtsProvider> resolved =
+                    aiProviderRuntimeResolver.resolveTts(
+                            request.getCallId()
+                    );
+
+            TtsProvider selectedProvider =
+                    resolved.getProvider();
+
+            String providerCode =
+                    resolved.getProviderCode();
+
+            request.setProvider(providerCode);
+
+            request.setModel(
+                    resolved.getModelCode()
+            );
+
+// Provider-specific voice handling.
+            if ("ELEVENLABS".equalsIgnoreCase(providerCode)) {
+
+                /*
+                 * Agent Configuration currently supplies the selected
+                 * ElevenLabs voice ID through the speaker field.
+                 *
+                 * Map it to the dedicated voiceId field because
+                 * ElevenLabsTtsProvider reads request.getVoiceId().
+                 */
+                if (request.getVoiceId() == null
+                        || request.getVoiceId().isBlank()) {
+
+                    request.setVoiceId(
+                            request.getSpeaker().trim()
+                    );
+                }
+
+                if (request.getVoiceId() == null
+                        || request.getVoiceId().isBlank()) {
+
+                    throw new BadRequestException(
+                            TtsMessages.SPEAKER_NOT_SUPPORTED
+                    );
+                }
+
+                log.info(
+                        "ElevenLabs voice selected. callId={}, voiceId={}, model={}",
+                        request.getCallId(),
+                        request.getVoiceId(),
+                        request.getModel()
+                );
+
+            } else {
+
+                // Preserve existing Sarvam speaker validation.
+                validateSpeaker(
+                        request.getSpeaker()
+                );
+            }
+
+            if (!selectedProvider.isAvailable()) {
+                throw new IllegalStateException(
+                        TtsMessages.PROVIDER_UNAVAILABLE
+                );
+            }
 
             TtsSynthesisResponse response;
 
@@ -132,7 +194,7 @@ public class TtsRuntimeServiceImpl
             if (listener != null) {
 
                 response =
-                        ttsProvider.synthesizeStreaming(
+                        selectedProvider.synthesizeStreaming(
                                 request,
                                 listener
                         );
@@ -140,9 +202,7 @@ public class TtsRuntimeServiceImpl
             } else {
 
                 response =
-                        ttsProvider.synthesize(
-                                request
-                        );
+                        selectedProvider.synthesize(request);
             }
 
             long latencyMs =
@@ -162,6 +222,8 @@ public class TtsRuntimeServiceImpl
                 );
             }
 
+
+
             if (response.getAudioBase64() == null
                     || response.getAudioBase64().isBlank()) {
 
@@ -172,6 +234,22 @@ public class TtsRuntimeServiceImpl
 
                 throw new IllegalStateException(
                         TtsMessages.AUDIO_EMPTY
+                );
+            }
+
+            if (response.getProvider() == null
+                    || response.getProvider().isBlank()) {
+
+                response.setProvider(
+                        resolved.getProviderCode()
+                );
+            }
+
+            if (response.getModel() == null
+                    || response.getModel().isBlank()) {
+
+                response.setModel(
+                        resolved.getModelCode()
                 );
             }
 
@@ -283,7 +361,9 @@ public class TtsRuntimeServiceImpl
             log.error(
                     "TTS synthesis failed. callId={}, provider={}, speaker={}, language={}, latencyMs={}, streaming={}",
                     request.getCallId(),
-                    getProviderCode(),
+                    request.getProvider() != null
+                            ? request.getProvider()
+                            : "unresolved",
                     request.getSpeaker(),
                     request.getLanguage(),
                     latencyMs,
@@ -496,56 +576,56 @@ public class TtsRuntimeServiceImpl
     /**
      * Validates configured TTS provider.
      */
-    private void validateProvider() {
-
-        if (ttsProvider == null) {
-
-            log.error(
-                    "TTS provider is not configured."
-            );
-
-            throw new IllegalStateException(
-                    TtsMessages.PROVIDER_NOT_CONFIGURED
-            );
-        }
-
-        if (!ttsProvider.isAvailable()) {
-
-            log.error(
-                    "Configured TTS provider is unavailable. provider={}",
-                    getProviderCode()
-            );
-
-            throw new IllegalStateException(
-                    TtsMessages.PROVIDER_UNAVAILABLE
-            );
-        }
-    }
+//    private void validateProvider() {
+//
+//        if (ttsProvider == null) {
+//
+//            log.error(
+//                    "TTS provider is not configured."
+//            );
+//
+//            throw new IllegalStateException(
+//                    TtsMessages.PROVIDER_NOT_CONFIGURED
+//            );
+//        }
+//
+//        if (!ttsProvider.isAvailable()) {
+//
+//            log.error(
+//                    "Configured TTS provider is unavailable. provider={}",
+//                    getProviderCode()
+//            );
+//
+//            throw new IllegalStateException(
+//                    TtsMessages.PROVIDER_UNAVAILABLE
+//            );
+//        }
+//    }
 
     /**
      * Returns provider code for logging.
      *
      * @return provider code
      */
-    private String getProviderCode() {
-
-        if (ttsProvider == null) {
-
-            return "unknown";
-        }
-
-        try {
-
-            return ttsProvider.getProviderCode();
-
-        } catch (Exception exception) {
-
-            log.warn(
-                    "Unable to determine TTS provider code.",
-                    exception
-            );
-
-            return "unknown";
-        }
-    }
+//    private String getProviderCode() {
+//
+//        if (ttsProvider == null) {
+//
+//            return "unknown";
+//        }
+//
+//        try {
+//
+//            return ttsProvider.getProviderCode();
+//
+//        } catch (Exception exception) {
+//
+//            log.warn(
+//                    "Unable to determine TTS provider code.",
+//                    exception
+//            );
+//
+//            return "unknown";
+//        }
+//    }
 }

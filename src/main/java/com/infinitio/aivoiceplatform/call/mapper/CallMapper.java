@@ -88,38 +88,75 @@ public interface CallMapper {
      * Resolves duration using the stored value first, then timestamps.
      * If the call is still active, calculates elapsed seconds until now.
      */
+    /**
+     * Resolves call duration from the stored value or timestamps.
+     *
+     * Running duration is calculated only for active calls.
+     * Terminal calls do not use the current time as their end time.
+     *
+     * @param call call entity
+     * @return duration in seconds, or null if unavailable
+     */
+
+    /**
+     * Resolves call duration from the stored value or timestamps.
+     *
+     * Stored duration has priority because provider callbacks may
+     * populate durationSeconds even when answeredAt is unavailable.
+     *
+     * For active calls, calculate elapsed time from answeredAt.
+     * Never count unanswered ringing time.
+     *
+     * @param call call entity
+     * @return duration in seconds, or zero when unavailable
+     */
     default Integer resolveDurationSeconds(Call call) {
 
         if (call == null) {
-            return null;
+            return 0;
         }
 
+        // Priority 1: Use the duration stored in the database.
         if (call.getDurationSeconds() != null) {
             return Math.max(call.getDurationSeconds(), 0);
         }
 
-        java.time.LocalDateTime start =
-                call.getAnsweredAt() != null
-                        ? call.getAnsweredAt()
-                        : call.getStartedAt();
-
-        if (start == null) {
-            return null;
+        // Priority 2: Calculate using timestamps.
+        // Without answeredAt, do not count ringing time.
+        if (call.getAnsweredAt() == null) {
+            return 0;
         }
 
-        java.time.LocalDateTime end =
-                call.getEndedAt() != null
-                        ? call.getEndedAt()
-                        : java.time.LocalDateTime.now();
+        java.time.LocalDateTime start = call.getAnsweredAt();
+        java.time.LocalDateTime end = call.getEndedAt();
 
-        long seconds =
-                java.time.Duration.between(start, end).getSeconds();
+        // Calculate running duration only for a call without endedAt.
+        if (end == null) {
+            String status = call.getStatus() == null
+                    ? ""
+                    : call.getStatus().trim()
+                    .toUpperCase(java.util.Locale.ROOT);
+
+            if (!java.util.Set.of(
+                    "ANSWERED",
+                    "IN_PROGRESS",
+                    "IN-PROGRESS",
+                    "CONNECTED"
+            ).contains(status)) {
+                return 0;
+            }
+
+            end = java.time.LocalDateTime.now();
+        }
+
+        long seconds = java.time.Duration.between(start, end).getSeconds();
 
         return (int) Math.min(
-                Math.max(seconds, 0),
+                Math.max(seconds, 0L),
                 Integer.MAX_VALUE
         );
     }
+
 
     /**
      * Formats duration as HH:mm:ss.

@@ -1,4 +1,13 @@
 package com.infinitio.aivoiceplatform.knowledgebase.service;
 
-public class KnowledgeRetrievalService {
+import java.util.List;
+
+public interface KnowledgeRetrievalService {
+
+    List<String> search(
+            String knowledgeBasePublicId,
+            String tenantPublicId,
+            String query,
+            int topK
+    );
 }

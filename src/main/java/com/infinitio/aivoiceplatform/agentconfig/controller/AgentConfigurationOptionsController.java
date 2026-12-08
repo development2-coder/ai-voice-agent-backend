@@ -2,6 +2,7 @@ package com.infinitio.aivoiceplatform.agentconfig.controller;
 
 import com.infinitio.aivoiceplatform.agentconfig.constant.AgentConfigMessages;
 import com.infinitio.aivoiceplatform.agentconfig.dto.response.AgentConfigurationOptionsResponse;
+import com.infinitio.aivoiceplatform.agentconfig.dto.response.ConfigurationOptionResponse;
 import com.infinitio.aivoiceplatform.agentconfig.service.AgentConfigurationOptionsService;
 import com.infinitio.aivoiceplatform.common.dto.ApiResponse;
 import com.infinitio.aivoiceplatform.common.util.ResponseBuilder;
@@ -12,7 +13,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * REST Controller for Agent Configuration selection options.
@@ -61,6 +65,33 @@ public class AgentConfigurationOptionsController {
         return ResponseBuilder.success(
                 response,
                 AgentConfigMessages.OPTIONS_FETCHED
+        );
+    }
+
+    /**
+     * Fetches TTS voices for a provider assigned to the logged-in Admin.
+     */
+    @GetMapping("/voices")
+    public ResponseEntity<ApiResponse<List<ConfigurationOptionResponse>>>
+    getAssignedTtsVoices(
+            @RequestParam String providerCode,
+            @RequestParam(required = false) String language) {
+
+        log.info(
+                "REST Request: Get assigned TTS voices. providerCode={}, language={}",
+                providerCode,
+                language
+        );
+
+        List<ConfigurationOptionResponse> voices =
+                agentConfigurationOptionsService.getAssignedTtsVoices(
+                        providerCode,
+                        language
+                );
+
+        return ResponseBuilder.success(
+                voices,
+                "Assigned TTS voices fetched successfully."
         );
     }
 }

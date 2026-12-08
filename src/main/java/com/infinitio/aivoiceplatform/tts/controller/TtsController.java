@@ -8,6 +8,10 @@ import com.infinitio.aivoiceplatform.tts.dto.request.CreateTtsRequest;
 import com.infinitio.aivoiceplatform.tts.dto.request.UpdateTtsRequest;
 import com.infinitio.aivoiceplatform.tts.dto.response.TtsResponse;
 import com.infinitio.aivoiceplatform.tts.service.TtsService;
+import com.infinitio.aivoiceplatform.aiprovider.dto.response.AdminProviderAssignmentResponse;
+import com.infinitio.aivoiceplatform.aiprovider.service.AdminProviderAssignmentService;
+
+import java.util.List;
 import com.infi.library.annotation.RequiresPermission;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -34,6 +38,8 @@ import org.springframework.web.bind.annotation.*;
 public class TtsController {
 
     private final TtsService ttsService;
+
+    private final AdminProviderAssignmentService assignmentService;
 
     /**
      * Creates a TTS configuration.
@@ -208,6 +214,33 @@ public class TtsController {
         return ResponseBuilder.success(
                 null,
                 TtsMessages.DEACTIVATED
+        );
+    }
+
+    /**
+     * Returns the TTS providers assigned to the logged-in Admin.
+     *
+     * Super Admin controls provider assignments.
+     * Admin can only view providers assigned to their account.
+     */
+    @Operation(
+            summary = "Get assigned TTS providers for logged-in Admin"
+    )
+    @RequiresPermission("TTS_VIEW")
+    @GetMapping("/available-providers")
+    public ResponseEntity<ApiResponse<List<AdminProviderAssignmentResponse>>>
+    getAvailableTtsProviders() {
+
+        log.info(
+                "REST Request: Get assigned TTS providers for current Admin."
+        );
+
+        List<AdminProviderAssignmentResponse> response =
+                assignmentService.getMyAssignedTtsProviders();
+
+        return ResponseBuilder.success(
+                response,
+                "Assigned TTS providers fetched successfully."
         );
     }
 }

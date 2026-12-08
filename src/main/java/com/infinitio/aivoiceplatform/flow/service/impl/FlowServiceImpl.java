@@ -27,15 +27,19 @@ import com.infinitio.aivoiceplatform.flow.dto.request.SaveFlowNodeRequest;
 import com.infinitio.aivoiceplatform.flow.dto.request.SaveFlowWorkspaceRequest;
 import com.infinitio.aivoiceplatform.flow.dto.request.UpdateFlowNodeRequest;
 import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
-import java.util.Arrays;
-import java.util.List;
+
+import java.util.*;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import com.infinitio.aivoiceplatform.flow.entity.FlowNode;
+import com.infinitio.aivoiceplatform.flow.entity.FlowEdge;
+import com.infinitio.aivoiceplatform.flow.repository.FlowNodeRepository;
+import com.infinitio.aivoiceplatform.flow.repository.FlowEdgeRepository;
 
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.List;
 
 /**
  * Default implementation of Flow management operations.
@@ -103,6 +107,9 @@ public class FlowServiceImpl
 
     private final FlowEdgeService flowEdgeService;
 
+    private final FlowNodeRepository flowNodeRepository;
+    private final FlowEdgeRepository flowEdgeRepository;
+
     // =========================================================
     // CREATE FLOW
     // =========================================================
@@ -142,6 +149,20 @@ public class FlowServiceImpl
         flow.setAgent(
                 agent
         );
+
+        int nextVersion =
+                flowRepository.findAllByAgentIdAndIsDeleted(
+                                agent.getId(),
+                                0
+                        ).stream()
+                        .map(Flow::getVersion)
+                        .filter(Objects::nonNull)
+                        .max(Integer::compareTo)
+                        .orElse(0) + 1;
+
+        flow.setVersion(nextVersion);
+        flow.setStatus(FlowStatus.DRAFT);
+        flow.setIsActive(0);
 
         flow.setCreatedBy(
                 tenantAccessService.getCurrentUserId()
@@ -451,52 +472,101 @@ public class FlowServiceImpl
      * </p>
      */
     @Override
-    public void activate(
-            String publicId) {
+    @Transactional
+    public void activate(String publicId) {
 
-        log.info(
-                "Activating Flow. publicId={}",
-                publicId
-        );
+        log.info("Publishing Flow. publicId={}", publicId);
 
-        Flow flow =
-                flowValidator.validateAndGet(
-                        publicId
+        Flow targetFlow =
+                flowValidator.validateAndGet(publicId);
+
+        tenantAccessService.validateFlowAccess(targetFlow);
+
+        // Validate the target before touching the current active flow.
+        flowGraphValidator.validateForActivation(targetFlow);
+
+        Long agentId = targetFlow.getAgent().getId();
+        Long currentUserId = tenantAccessService.getCurrentUserId();
+
+        // Do not allow a flow of an unrelated type to replace
+        // the active inbound flow. Publish it only for its own type.
+        if (targetFlow.getStatus() == FlowStatus.ARCHIVED) {
+            throw new IllegalStateException(
+                    "Archived Flow cannot be published."
+            );
+        }
+
+        List<Flow> agentFlows =
+                flowRepository.findAllByAgentIdAndIsDeleted(
+                        agentId,
+                        0
                 );
 
-        tenantAccessService.validateFlowAccess(
-                flow
-        );
-
+        // Deactivate every other version for this Agent.
         /*
-         * Validate the complete graph before activation.
+         * Deactivate only flows whose call-direction scope
+         * overlaps with the flow being published.
          *
-         * This checks:
-         * - START node
-         * - END node
-         * - edge integrity
-         * - node reachability
-         * - END node outgoing transitions
+         * INBOUND publication:
+         *   Deactivate INBOUND and BOTH.
+         *   Preserve OUTBOUND.
+         *
+         * OUTBOUND publication:
+         *   Deactivate OUTBOUND and BOTH.
+         *   Preserve INBOUND.
+         *
+         * BOTH publication:
+         *   Deactivate INBOUND, OUTBOUND and BOTH.
          */
-        flowGraphValidator.validateForActivation(
-                flow
-        );
+        for (Flow existingFlow : agentFlows) {
 
-        flow.setStatus(
-                FlowStatus.ACTIVE
-        );
+            if (existingFlow.getId().equals(targetFlow.getId())) {
+                continue;
+            }
 
-        flow.setUpdatedBy(
-                tenantAccessService.getCurrentUserId()
-        );
+            if (existingFlow.getStatus() != FlowStatus.ACTIVE) {
+                continue;
+            }
 
-        flowRepository.save(
-                flow
-        );
+            FlowType existingType = existingFlow.getFlowType();
+            FlowType targetType = targetFlow.getFlowType();
+
+            boolean overlappingDirection =
+                    existingType == FlowType.BOTH
+                            || targetType == FlowType.BOTH
+                            || existingType == targetType;
+
+            if (overlappingDirection) {
+
+                existingFlow.setStatus(FlowStatus.INACTIVE);
+                existingFlow.setIsActive(0);
+                existingFlow.setUpdatedBy(currentUserId);
+
+                flowRepository.save(existingFlow);
+
+                log.info(
+                        "Previous overlapping Flow deactivated. " +
+                                "agentId={}, flowPublicId={}, flowType={}",
+                        agentId,
+                        existingFlow.getPublicId(),
+                        existingType
+                );
+            }
+        }
+
+        // Activate the selected version.
+        targetFlow.setStatus(FlowStatus.ACTIVE);
+        targetFlow.setIsActive(1);
+        targetFlow.setUpdatedBy(currentUserId);
+
+        flowRepository.saveAndFlush(targetFlow);
 
         log.info(
-                "Flow activated successfully. publicId={}",
-                publicId
+                "Flow published successfully. agentId={}, " +
+                        "flowPublicId={}, version={}",
+                agentId,
+                targetFlow.getPublicId(),
+                targetFlow.getVersion()
         );
     }
 
@@ -528,6 +598,8 @@ public class FlowServiceImpl
         flow.setStatus(
                 FlowStatus.INACTIVE
         );
+
+        flow.setIsActive(0);
 
         flow.setUpdatedBy(
                 tenantAccessService.getCurrentUserId()
@@ -719,6 +791,13 @@ public class FlowServiceImpl
                 flow
         );
 
+        if (flow.getStatus() != FlowStatus.DRAFT) {
+            throw new IllegalStateException(
+                    "Published flows cannot be modified. " +
+                            "Create or open a draft before saving changes."
+            );
+        }
+
         /*
          * ---------------------------------------------------------
          * 1. Update Flow metadata
@@ -837,10 +916,18 @@ public class FlowServiceImpl
                             .stream()
                             .anyMatch(
                                     node ->
-                                            existingNode
-                                                    .getPublicId()
-                                                    .equals(
-                                                            node.getPublicId()
+                                            (
+                                                    node.getPublicId() != null
+                                                            && !node.getPublicId().isBlank()
+                                                            && existingNode.getPublicId()
+                                                            .equals(node.getPublicId())
+                                            )
+                                                    ||
+                                                    (
+                                                            (node.getPublicId() == null
+                                                                    || node.getPublicId().isBlank())
+                                                                    && existingNode.getNodeKey()
+                                                                    .equals(node.getNodeKey())
                                                     )
                             );
 
@@ -918,7 +1005,7 @@ public class FlowServiceImpl
                             )
                             .build();
 
-            flowNodeService.addNode(
+            flowNodeService.saveWorkspaceNode(
                     addNodeRequest
             );
         }
@@ -952,62 +1039,92 @@ public class FlowServiceImpl
          * 7. Create submitted edges
          * ---------------------------------------------------------
          */
+
         if (request.getEdges() != null) {
+
+            // Track connections already processed in this workspace request.
+            Set<String> processedEdges = new HashSet<>();
 
             for (SaveFlowEdgeRequest edgeRequest :
                     request.getEdges()) {
 
+                String sourcePort =
+                        (edgeRequest.getSourcePort() == null ||
+                                edgeRequest.getSourcePort().isBlank())
+                                ? "main"
+                                : edgeRequest.getSourcePort();
+
+                String targetPort =
+                        (edgeRequest.getTargetPort() == null ||
+                                edgeRequest.getTargetPort().isBlank())
+                                ? "main"
+                                : edgeRequest.getTargetPort();
+
+                // Create a unique key for this connection.
+                String edgeKey = String.join("::",
+                        edgeRequest.getSourceNodeKey(),
+                        sourcePort,
+                        edgeRequest.getTargetNodeKey(),
+                        targetPort
+                );
+
+                // Skip the connection if it was already submitted.
+                if (!processedEdges.add(edgeKey)) {
+                    log.warn(
+                            "Skipping duplicate workspace edge: {}",
+                            edgeKey
+                    );
+                    continue;
+                }
+
                 AddFlowEdgeRequest addEdgeRequest =
                         AddFlowEdgeRequest.builder()
-                                .flowPublicId(
-                                        publicId
-                                )
+                                .flowPublicId(publicId)
                                 .sourceNodeKey(
-                                        edgeRequest
-                                                .getSourceNodeKey()
+                                        edgeRequest.getSourceNodeKey()
                                 )
-                                .sourcePort(
-                                        edgeRequest
-                                                .getSourcePort()
-                                )
+                                .sourcePort(sourcePort)
                                 .targetNodeKey(
-                                        edgeRequest
-                                                .getTargetNodeKey()
+                                        edgeRequest.getTargetNodeKey()
                                 )
-                                .targetPort(
-                                        edgeRequest
-                                                .getTargetPort()
-                                )
-                                .label(
-                                        edgeRequest.getLabel()
-                                )
+                                .targetPort(targetPort)
+                                .label(edgeRequest.getLabel())
                                 .conditionExpression(
-                                        edgeRequest
-                                                .getConditionExpression()
+                                        edgeRequest.getConditionExpression()
                                 )
-                                .priority(
-                                        edgeRequest.getPriority()
-                                )
+                                .priority(edgeRequest.getPriority())
                                 .build();
 
-                flowEdgeService.addEdge(
-                        addEdgeRequest
-                );
+                flowEdgeService.addEdge(addEdgeRequest);
             }
         }
 
+
         /*
          * ---------------------------------------------------------
-         * 8. Validate complete graph
+         * 8. Draft workspace validation
          * ---------------------------------------------------------
+         *
+         * A draft may contain:
+         * - Incomplete node configurations
+         * - Unconnected Switch outputs
+         * - Partially connected branches
+         * - Missing START or END nodes
+         *
+         * Only validate that the Flow exists and the
+         * authenticated user has access to it.
+         *
+         * Full graph validation is performed during activation.
          */
-        Flow updatedFlow =
-                flowValidator.validateAndGet(
-                        publicId
-                );
 
-        flowGraphValidator.validateForActivation(
-                updatedFlow
+        flowValidator.validateAndGet(publicId);
+
+        log.info(
+                "Draft workspace saved successfully. " +
+                        "flowPublicId={}, nodeCount={}, edgeCount={}",
+                publicId,
+                flowNodeService.getNodes(publicId).size(),
+                flowEdgeService.getEdges(publicId).size()
         );
 
         log.info(
@@ -1021,5 +1138,212 @@ public class FlowServiceImpl
         return getDefinition(
                 publicId
         );
+    }
+
+
+    /**
+     * Retrieves an existing working draft for an Agent.
+     *
+     * If no draft exists, this method currently reports that
+     * a draft must be created before it can be loaded.
+     *
+     * @param agentPublicId Agent public identifier
+     * @return complete draft definition
+     */
+    @Override
+    @Transactional
+    public FlowDefinitionResponse getOrCreateDraftForAgent(
+            String agentPublicId) {
+
+        log.info(
+                "Getting or creating working draft. agentPublicId={}",
+                agentPublicId
+        );
+
+        Agent agent = agentValidator.validateAndGet(agentPublicId);
+
+        tenantAccessService.validateAgentAccess(agent);
+
+        // 1. Return an existing draft if available.
+        Flow draft = flowRepository
+                .findFirstByAgentIdAndStatusAndIsDeletedOrderByVersionDesc(
+                        agent.getId(),
+                        FlowStatus.DRAFT,
+                        0
+                )
+                .orElse(null);
+
+        if (draft != null) {
+            log.info(
+                    "Existing draft found. agentPublicId={}, flowPublicId={}",
+                    agentPublicId,
+                    draft.getPublicId()
+            );
+
+            return getDefinition(draft.getPublicId());
+        }
+
+        // 2. Find the latest existing non-draft flow.
+        Flow sourceFlow = flowRepository
+                .findFirstByAgentIdAndStatusAndIsDeletedOrderByVersionDesc(
+                        agent.getId(),
+                        FlowStatus.ACTIVE,
+                        0
+                )
+                .orElse(null);
+
+        // If no ACTIVE flow exists, fall back to the latest flow
+        // belonging to this Agent.
+        if (sourceFlow == null) {
+            sourceFlow = flowRepository
+                    .findFirstByAgentIdAndIsDeletedOrderByVersionDesc(
+                            agent.getId(),
+                            0
+                    )
+                    .orElse(null);
+        }
+
+        // 3. No existing flow: there is nothing to clone.
+        if (sourceFlow == null) {
+            throw new ResourceNotFoundException(
+                    "No existing Flow found for this Agent."
+            );
+        }
+
+        // Do not clone a draft into another draft.
+        if (sourceFlow.getStatus() == FlowStatus.DRAFT) {
+            throw new ResourceNotFoundException(
+                    "No published Flow exists for this Agent."
+            );
+        }
+
+        // 4. Create a new independent DRAFT.
+        Flow newDraft = new Flow();
+
+        newDraft.setAgent(agent);
+        newDraft.setName(sourceFlow.getName());
+        newDraft.setDescription(sourceFlow.getDescription());
+        newDraft.setFlowType(sourceFlow.getFlowType());
+        newDraft.setStatus(FlowStatus.DRAFT);
+        newDraft.setIsActive(0);
+        newDraft.setVersion(
+                sourceFlow.getVersion() == null
+                        ? 1
+                        : sourceFlow.getVersion() + 1
+        );
+        newDraft.setCreatedBy(
+                tenantAccessService.getCurrentUserId()
+        );
+
+        newDraft = flowRepository.save(newDraft);
+
+        // 5. Clone all active nodes and maintain old-key -> new-node mapping.
+        List<FlowNode> sourceNodes =
+                flowNodeRepository.findByFlowIdAndIsDeletedOrderByIdAsc(
+                        sourceFlow.getId(),
+                        0
+                );
+
+        Map<String, FlowNode> clonedNodes = new HashMap<>();
+
+        Long currentUserId = tenantAccessService.getCurrentUserId();
+
+        for (FlowNode sourceNode : sourceNodes) {
+
+            FlowNode clonedNode = new FlowNode();
+
+            clonedNode.setFlow(newDraft);
+            clonedNode.setNodeKey(sourceNode.getNodeKey());
+            clonedNode.setName(sourceNode.getName());
+            clonedNode.setNodeType(sourceNode.getNodeType());
+            clonedNode.setConfiguration(sourceNode.getConfiguration());
+            clonedNode.setPositionX(sourceNode.getPositionX());
+            clonedNode.setPositionY(sourceNode.getPositionY());
+            clonedNode.setCreatedBy(currentUserId);
+
+            clonedNode = flowNodeRepository.save(clonedNode);
+
+            clonedNodes.put(
+                    sourceNode.getNodeKey(),
+                    clonedNode
+            );
+        }
+
+        // 6. Clone edges using the newly created node references.
+        List<FlowEdge> sourceEdges =
+                flowEdgeRepository.findByFlowIdAndIsDeleted(
+                        sourceFlow.getId(),
+                        0
+                );
+
+        for (FlowEdge sourceEdge : sourceEdges) {
+
+            FlowNode clonedSource =
+                    clonedNodes.get(
+                            sourceEdge.getSourceNode().getNodeKey()
+                    );
+
+            FlowNode clonedTarget =
+                    clonedNodes.get(
+                            sourceEdge.getTargetNode().getNodeKey()
+                    );
+
+            if (clonedSource == null || clonedTarget == null) {
+                log.warn(
+                        "Skipping edge because a cloned node was not found. edgePublicId={}",
+                        sourceEdge.getPublicId()
+                );
+                continue;
+            }
+
+            FlowEdge clonedEdge = new FlowEdge();
+
+            clonedEdge.setFlow(newDraft);
+            clonedEdge.setSourceNode(clonedSource);
+            clonedEdge.setSourcePort(sourceEdge.getSourcePort());
+            clonedEdge.setTargetNode(clonedTarget);
+            clonedEdge.setTargetPort(sourceEdge.getTargetPort());
+            clonedEdge.setLabel(sourceEdge.getLabel());
+            clonedEdge.setConditionExpression(
+                    sourceEdge.getConditionExpression()
+            );
+            clonedEdge.setPriority(sourceEdge.getPriority());
+            clonedEdge.setCreatedBy(currentUserId);
+
+            flowEdgeRepository.save(clonedEdge);
+        }
+
+        log.info(
+                "Draft created by cloning existing Flow. agentPublicId={}, sourceFlowPublicId={}, draftPublicId={}, nodeCount={}, edgeCount={}",
+                agentPublicId,
+                sourceFlow.getPublicId(),
+                newDraft.getPublicId(),
+                clonedNodes.size(),
+                sourceEdges.size()
+        );
+
+        // 7. Return the complete cloned definition.
+        return getDefinition(newDraft.getPublicId());
+    }
+
+    private boolean shouldDeactivate(
+            FlowType existingType,
+            FlowType publishingType) {
+
+        if (publishingType == FlowType.BOTH) {
+            return true;
+        }
+
+        if (publishingType == FlowType.INBOUND) {
+            return existingType == FlowType.INBOUND
+                    || existingType == FlowType.BOTH;
+        }
+
+        if (publishingType == FlowType.OUTBOUND) {
+            return existingType == FlowType.OUTBOUND
+                    || existingType == FlowType.BOTH;
+        }
+
+        return false;
     }
 }

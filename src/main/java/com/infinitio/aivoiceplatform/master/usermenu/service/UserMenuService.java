@@ -5,6 +5,8 @@ import com.infinitio.aivoiceplatform.master.usermenu.dto.request.CreateUserMenuR
 import com.infinitio.aivoiceplatform.master.usermenu.dto.request.UpdateUserMenuRequest;
 import com.infinitio.aivoiceplatform.master.usermenu.dto.response.UserMenuResponse;
 
+import java.util.List;
+
 /**
  * User Menu Service.
  *
@@ -25,6 +27,16 @@ public interface UserMenuService {
             String publicId
     );
 
+    /**
+     * Gets all menu assignments for a specific user.
+     *
+     * @param userPublicId public ID of the target user
+     * @return menu assignments for the target user
+     */
+    List<UserMenuResponse> getByUserPublicId(
+            String userPublicId
+    );
+
     PageResponse<UserMenuResponse> getAll(
             int page,
             int size
@@ -40,5 +52,17 @@ public interface UserMenuService {
 
     void deactivate(
             String publicId
+    );
+
+    /**
+     * Replaces the visible menu assignments for an individual user.
+     *
+     * @param userPublicId target user's public ID
+     * @param menuPublicIds menu public IDs to make visible
+     * @return saved user menu assignments
+     */
+    List<UserMenuResponse> assignMenus(
+            String userPublicId,
+            List<String> menuPublicIds
     );
 }

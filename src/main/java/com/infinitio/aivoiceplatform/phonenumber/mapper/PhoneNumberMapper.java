@@ -25,11 +25,20 @@ public interface PhoneNumberMapper {
     @Mapping(target = "deletedAt", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
     @Mapping(target = "isActive", ignore = true)
+    @Mapping(target = "tenant", ignore = true)
     PhoneNumber toEntity(CreatePhoneNumberRequest request);
 
     @Mapping(
             target = "agentPublicId",
             source = "agent.publicId"
+    )
+    @Mapping(
+            target = "tenantPublicId",
+            source = "tenant.publicId"
+    )
+    @Mapping(
+            target = "tenantName",
+            source = "tenant.tenantName"
     )
     PhoneNumberResponse toResponse(PhoneNumber entity);
 
@@ -47,6 +56,7 @@ public interface PhoneNumberMapper {
     @Mapping(target = "deletedAt", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
     @Mapping(target = "isActive", ignore = true)
+    @Mapping(target = "tenant", ignore = true)
     void updateEntity(
             UpdatePhoneNumberRequest request,
             @MappingTarget PhoneNumber entity

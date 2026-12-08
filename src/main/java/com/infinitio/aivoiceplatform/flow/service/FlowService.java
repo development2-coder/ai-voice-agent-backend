@@ -98,4 +98,8 @@ public interface FlowService {
             SaveFlowWorkspaceRequest request
     );
 
+    FlowDefinitionResponse getOrCreateDraftForAgent(
+            String agentPublicId
+    );
+
 }

@@ -21,7 +21,12 @@ public class UpdatePhoneNumberRequest {
     @NotBlank(message = "Public Id is required.")
     private String publicId;
 
-    @NotBlank(message = "Agent is required.")
+    /**
+     * Client tenant to which the phone number is allocated.
+     */
+    @NotBlank(message = "Client account is required.")
+    private String tenantPublicId;
+
     private String agentPublicId;
 
     @NotBlank(message = "Phone number is required.")

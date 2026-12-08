@@ -140,4 +140,7 @@ public final class ConversationOrchestratorConstants {
      */
     public static final int MAX_DTMF_INPUT_LENGTH =
             32;
+
+    public static final String ACTION_WARM_TRANSFER_PENDING =
+            "WARM_TRANSFER_PENDING";
 }

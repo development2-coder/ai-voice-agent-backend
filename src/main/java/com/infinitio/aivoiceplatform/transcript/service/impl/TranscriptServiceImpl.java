@@ -1,7 +1,8 @@
 package com.infinitio.aivoiceplatform.transcript.service.impl;
 
 import java.util.List;
-
+import com.infinitio.aivoiceplatform.organization.tenant.entity.Tenant;
+import com.infinitio.aivoiceplatform.organization.tenant.repository.TenantRepository;
 import com.infinitio.aivoiceplatform.transcript.repository.TranscriptArtifactRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -102,6 +103,8 @@ public class TranscriptServiceImpl
     private final TenantAccessService tenantAccessService;
 
     private final UserRepository userRepository;
+
+    private final TenantRepository tenantRepository;
 
     /**
      * {@inheritDoc}
@@ -376,12 +379,14 @@ public class TranscriptServiceImpl
         return transcript;
     }
 
+
     /**
      * Validates the current user's access to a call before exposing
      * or modifying transcript data.
      *
-     * Campaign calls are checked through Campaign -> Agent -> Tenant.
-     * Direct calls are checked through the creator's tenant.
+     * Campaign ownership is checked first. Calls without a campaign
+     * are checked through the tenant stored in CallSession, followed
+     * by the creator's tenant as a backward-compatible fallback.
      *
      * @param call call associated with the transcript
      */
@@ -397,16 +402,42 @@ public class TranscriptServiceImpl
             return;
         }
 
+        // Preserve existing campaign-based access validation.
         if (call.getCampaignContact() != null
                 && call.getCampaignContact().getCampaign() != null) {
 
             tenantAccessService.validateCampaignAccess(
                     call.getCampaignContact().getCampaign()
             );
-
             return;
         }
 
+        // Check the tenant associated with this call's runtime session.
+        CallSession session = callSessionRepository
+                .findByCallIdAndIsDeleted(
+                        call.getPublicId(),
+                        NOT_DELETED
+                )
+                .orElse(null);
+
+        if (session != null
+                && session.getTenantId() != null
+                && !session.getTenantId().isBlank()) {
+
+            Tenant tenant = tenantRepository
+                    .findByPublicIdAndIsDeleted(
+                            session.getTenantId(),
+                            NOT_DELETED
+                    )
+                    .orElseThrow(() -> new ForbiddenException(
+                            "The tenant for this call cannot be determined."
+                    ));
+
+            tenantAccessService.validateTenantAccess(tenant);
+            return;
+        }
+
+        // Retain compatibility with older direct calls.
         Long creatorId = call.getCreatedBy();
 
         if (creatorId == null) {
@@ -424,6 +455,7 @@ public class TranscriptServiceImpl
                 creator.getTenant()
         );
     }
+
 
     /**
      * Validates transcript sequence uniqueness within a call.
@@ -1227,5 +1259,83 @@ public class TranscriptServiceImpl
         return storageKey.substring(
                 separatorIndex + 1
         );
+    }
+
+    /**
+     * Checks whether a call already contains valid conversation
+     * messages in the runtime artifact or legacy conversation storage.
+     *
+     * @param callPublicId call public identifier
+     * @return true if valid conversation messages exist
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public boolean hasConversationMessages(String callPublicId) {
+
+        if (callPublicId == null || callPublicId.isBlank()) {
+            return false;
+        }
+
+        // First check the runtime transcript artifact.
+        List<Map<String, Object>> messages =
+                transcriptArtifactService.readMessages(callPublicId);
+
+        if (containsValidMessages(messages)) {
+
+            log.info(
+                    "Existing runtime transcript messages found. "
+                            + "callPublicId={}, messageCount={}",
+                    callPublicId,
+                    messages.size()
+            );
+
+            return true;
+        }
+
+        // Check legacy CallSession conversation storage.
+        List<Map<String, Object>> legacyMessages =
+                readConversationStorageMessages(callPublicId);
+
+        if (containsValidMessages(legacyMessages)) {
+
+            log.info(
+                    "Existing legacy conversation messages found. "
+                            + "callPublicId={}, messageCount={}",
+                    callPublicId,
+                    legacyMessages.size()
+            );
+
+            return true;
+        }
+
+        log.warn(
+                "No existing conversation messages found. "
+                        + "callPublicId={}",
+                callPublicId
+        );
+
+        return false;
+    }
+
+    /**
+     * Checks whether a message list contains at least one
+     * non-empty transcript message.
+     *
+     * @param messages transcript messages
+     * @return true if valid messages exist
+     */
+    private boolean containsValidMessages(
+            List<Map<String, Object>> messages) {
+
+        if (messages == null || messages.isEmpty()) {
+            return false;
+        }
+
+        return messages.stream()
+                .anyMatch(message ->
+                        message != null
+                                && message.get("text") != null
+                                && !message.get("text").toString().isBlank()
+                );
     }
 }

@@ -609,18 +609,24 @@ public class RolePermissionServiceImpl
     private void validateRoleAssignment(Role role) {
 
         if (role == null) {
-            throw new BadRequestException(
-                    "Role is required."
-            );
+            throw new BadRequestException("Role is required.");
         }
 
         String roleCode = role.getRoleCode();
 
-        if (roleCode == null
-                || !RoleConstants.ADMIN.equalsIgnoreCase(roleCode.trim())) {
+        if (roleCode == null) {
+            throw new BadRequestException("Role code is required.");
+        }
 
+        String normalizedRoleCode = roleCode.trim();
+
+        boolean supportedRole =
+                RoleConstants.SUPER_ADMIN.equalsIgnoreCase(normalizedRoleCode)
+                        || RoleConstants.ADMIN.equalsIgnoreCase(normalizedRoleCode);
+
+        if (!supportedRole) {
             throw new ForbiddenException(
-                    "Shared permissions can only be assigned to the ADMIN role."
+                    "Permissions can only be assigned to SUPER_ADMIN or ADMIN."
             );
         }
     }

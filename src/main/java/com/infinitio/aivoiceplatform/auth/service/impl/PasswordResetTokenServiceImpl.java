@@ -12,7 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import org.springframework.transaction.annotation.Propagation;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -57,8 +57,8 @@ public class PasswordResetTokenServiceImpl
     // =========================================================
 
     @Override
-    public PasswordResetTokenResult createToken(
-            User user) {
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public PasswordResetTokenResult createToken(User user) {
 
         if (user == null) {
 

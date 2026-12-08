@@ -36,4 +36,7 @@ public class PhoneNumberResponse {
     private String description;
 
     private Integer isActive;
+
+    private String tenantPublicId;
+    private String tenantName;
 }

@@ -410,4 +410,14 @@ public class FlowController {
                 "Flow fetched successfully."
         );
     }
+
+    @PostMapping("/agent/{agentPublicId}/draft")
+    @RequiresPermission("FLOW_UPDATE")
+    public ResponseEntity<FlowDefinitionResponse> getOrCreateDraft(
+            @PathVariable String agentPublicId
+    ) {
+        return ResponseEntity.ok(
+                flowService.getOrCreateDraftForAgent(agentPublicId)
+        );
+    }
 }

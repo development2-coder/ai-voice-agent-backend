@@ -41,6 +41,18 @@ public interface AgentService {
 
     PageResponse<AgentResponse> getAll();
 
+    /**
+     * Retrieves all non-deleted agents belonging to a tenant.
+     *
+     * <p>This operation is intended for SUPER_ADMIN client filtering.</p>
+     *
+     * @param tenantPublicId public identifier of the tenant
+     * @return agents belonging to the specified tenant
+     */
+    PageResponse<AgentResponse> getByTenantPublicId(
+            String tenantPublicId
+    );
+
     void delete(
             String publicId
     );

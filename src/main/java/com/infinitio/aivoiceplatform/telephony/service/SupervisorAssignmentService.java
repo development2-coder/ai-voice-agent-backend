@@ -1,4 +1,9 @@
 package com.infinitio.aivoiceplatform.telephony.service;
 
-public class SupervisorAssignmentService {
+public interface SupervisorAssignmentService {
+
+    String assignSupervisor(
+            String tenantId,
+            String department
+    );
 }

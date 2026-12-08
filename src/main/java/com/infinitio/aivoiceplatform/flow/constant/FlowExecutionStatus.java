@@ -10,6 +10,8 @@ public enum FlowExecutionStatus {
 
     WAITING_FOR_API,
 
+    WARM_TRANSFER_PENDING,
+
     TRANSFERRED,
 
     COMPLETED,

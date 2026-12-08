@@ -903,16 +903,17 @@ public class SarvamStreamingSession
      *
      * @param root provider event
      */
-    private void processFinalTranscript(
-            JsonNode root) {
+    /**
+     * Processes a final transcript.
+     *
+     * @param root provider event
+     */
+    private void processFinalTranscript(JsonNode root) {
 
         String transcript =
-                extractTranscript(
-                        root
-                );
+                extractTranscript(root);
 
-        if (transcript == null
-                || transcript.isBlank()) {
+        if (transcript == null || transcript.isBlank()) {
 
             log.debug(
                     "Ignoring empty final transcript. callId={}",
@@ -923,40 +924,32 @@ public class SarvamStreamingSession
         }
 
         String transcriptLanguage =
-                extractLanguage(
-                        root
-                );
+                extractLanguage(root);
+
+        Double languageConfidence =
+                extractLanguageConfidence(root);
 
         log.info(
                 "Sarvam final transcript received. " +
-                        "callId={}, language={}, transcript={}",
+                        "callId={}, language={}, confidence={}, " +
+                        "transcript={}",
                 callId,
                 transcriptLanguage,
+                languageConfidence,
                 transcript
         );
 
         SttTranscriptionResponse response =
                 SttTranscriptionResponse.builder()
-                        .callId(
-                                callId
-                        )
-                        .transcript(
-                                transcript
-                        )
-                        .language(
-                                transcriptLanguage
-                        )
-                        .finalTranscript(
-                                true
-                        )
-                        .provider(
-                                "SARVAM"
-                        )
+                        .callId(callId)
+                        .transcript(transcript)
+                        .language(transcriptLanguage)
+                        .languageProbability(languageConfidence)
+                        .finalTranscript(true)
+                        .provider("SARVAM")
                         .build();
 
-        listener.onFinalTranscript(
-                response
-        );
+        listener.onFinalTranscript(response);
     }
 
     /**
@@ -1126,6 +1119,37 @@ public class SarvamStreamingSession
         }
 
         return language;
+    }
+
+
+    /**
+     * Extracts language detection confidence from Sarvam
+     * realtime final transcript event.
+     *
+     * @param root provider JSON
+     * @return confidence between 0.0 and 1.0, or null
+     */
+    private Double extractLanguageConfidence(JsonNode root) {
+
+        JsonNode confidenceNode =
+                root.get(
+                        SarvamStreamingConstants.FIELD_LANGUAGE_CONFIDENCE
+                );
+
+        if (confidenceNode == null
+                || confidenceNode.isNull()
+                || !confidenceNode.isNumber()) {
+
+            return null;
+        }
+
+        double confidence = confidenceNode.asDouble();
+
+        if (confidence < 0.0 || confidence > 1.0) {
+            return null;
+        }
+
+        return confidence;
     }
 
     /**

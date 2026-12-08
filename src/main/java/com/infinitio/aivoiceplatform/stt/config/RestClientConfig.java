@@ -41,7 +41,9 @@ public class RestClientConfig {
     public RestClient.Builder restClientBuilder() {
 
         Duration timeout =
-                sttProperties.getTimeout();
+                sttProperties.getTimeout() != null
+                        ? sttProperties.getTimeout()
+                        : Duration.ofSeconds(30);
 
         SimpleClientHttpRequestFactory
                 requestFactory =

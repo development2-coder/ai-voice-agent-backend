@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Objects;
 
+import com.infinitio.aivoiceplatform.aiprovider.config.AiProviderProperties;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -104,6 +105,8 @@ public class SarvamSttProvider
      */
     private final ObjectMapper objectMapper;
 
+    private final AiProviderProperties aiProviderProperties;
+
     /**
      * Creates the Sarvam STT provider.
      *
@@ -114,12 +117,19 @@ public class SarvamSttProvider
     public SarvamSttProvider(
             RestClient.Builder restClientBuilder,
             SttProperties sttProperties,
+            AiProviderProperties aiProviderProperties,
             ObjectMapper objectMapper) {
 
         this.sttProperties =
                 Objects.requireNonNull(
                         sttProperties,
                         "STT properties are required."
+                );
+
+        this.aiProviderProperties =
+                Objects.requireNonNull(
+                        aiProviderProperties,
+                        "AI provider properties are required."
                 );
 
         Objects.requireNonNull(
@@ -151,7 +161,7 @@ public class SarvamSttProvider
                 sttProperties.getMode(),
                 sttProperties.getStreamingModel(),
                 sttProperties.getTimeout(),
-                !isBlank(sttProperties.getApiKey())
+                !isBlank(aiProviderProperties.getSarvam().getApiKey())
         );
     }
 
@@ -346,18 +356,28 @@ public class SarvamSttProvider
             String audioEncoding,
             SttStreamingListener listener) {
 
-        validateStreamingRequest(
+        return openStreamingSession(
                 callId,
+                null,
                 language,
                 sampleRate,
                 audioEncoding,
                 listener
         );
+    }
+
+    @Override
+    public SttStreamingSession openStreamingSession(
+            String callId,
+            String selectedModel,
+            String language,
+            Integer sampleRate,
+            String audioEncoding,
+            SttStreamingListener listener) {
 
         validateStreamingConfiguration();
 
-        String model =
-                resolveStreamingModel();
+        String model = resolveStreamingModel(selectedModel);
 
         String resolvedEncoding =
                 resolveStreamingEncoding(
@@ -491,6 +511,15 @@ public class SarvamSttProvider
         }
     }
 
+    private String resolveStreamingModel(String selectedModel) {
+
+        if (selectedModel != null && !selectedModel.isBlank()) {
+            return selectedModel.trim();
+        }
+
+        return resolveStreamingModel();
+    }
+
     /**
      * Builds the synchronous REST client using the configured
      * STT timeout.
@@ -616,7 +645,7 @@ public class SarvamSttProvider
     private void validateApiKey() {
 
         String apiKey =
-                sttProperties.getApiKey();
+                aiProviderProperties.getSarvam().getApiKey();
 
         if (isBlank(apiKey)) {
 
@@ -653,7 +682,7 @@ public class SarvamSttProvider
     private String resolveApiKey() {
 
         String apiKey =
-                sttProperties.getApiKey();
+                aiProviderProperties.getSarvam().getApiKey();
 
         if (isBlank(apiKey)) {
 
@@ -1150,7 +1179,7 @@ public class SarvamSttProvider
 
         boolean available =
                 !isBlank(
-                        sttProperties.getApiKey()
+                        aiProviderProperties.getSarvam().getApiKey()
                 )
                         && (
                         !isBlank(
@@ -1168,7 +1197,7 @@ public class SarvamSttProvider
                         "streamingEndpointConfigured={}",
                 available,
                 !isBlank(
-                        sttProperties.getApiKey()
+                        aiProviderProperties.getSarvam().getApiKey()
                 ),
                 !isBlank(
                         sttProperties.getStreamingEndpoint()

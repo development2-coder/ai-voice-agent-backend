@@ -5,6 +5,9 @@ import com.infinitio.aivoiceplatform.flow.dto.request.StartFlowExecutionRequest;
 import com.infinitio.aivoiceplatform.flow.dto.response.FlowExecutionResult;
 import com.infinitio.aivoiceplatform.flow.service.FlowExecutionService;
 import com.infinitio.aivoiceplatform.flow.dto.request.ContinueAiResponseRequest;
+import com.infinitio.aivoiceplatform.flow.dto.response.FlowNodeExecutionLogResponse;
+import com.infinitio.aivoiceplatform.flow.service.FlowNodeExecutionLogService;
+import java.util.List;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +22,8 @@ public class FlowExecutionController {
 
     private final FlowExecutionService
             flowExecutionService;
+
+    private final FlowNodeExecutionLogService nodeExecutionLogService;
 
     @PostMapping("/start")
     public ResponseEntity<FlowExecutionResult>
@@ -86,5 +91,15 @@ public class FlowExecutionController {
                 );
 
         return ResponseEntity.ok(result);
+    }
+
+    @GetMapping("/{publicId}/nodes")
+    public ResponseEntity<List<FlowNodeExecutionLogResponse>>
+    getNodeExecutionHistory(
+            @PathVariable String publicId) {
+
+        return ResponseEntity.ok(
+                nodeExecutionLogService.getExecutionHistory(publicId)
+        );
     }
 }

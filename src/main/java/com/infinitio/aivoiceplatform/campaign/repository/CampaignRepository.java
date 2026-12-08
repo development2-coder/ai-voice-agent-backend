@@ -144,4 +144,16 @@ public interface CampaignRepository extends JpaRepository<Campaign, Long> {
             Integer isDeleted,
             String publicId
     );
+
+    /**
+     * Finds all non-deleted campaigns belonging to a tenant's public ID.
+     *
+     * @param tenantPublicId tenant public identifier
+     * @param isDeleted deleted flag
+     * @return campaigns belonging to the specified tenant
+     */
+    List<Campaign> findByAgent_Tenant_PublicIdAndIsDeleted(
+            String tenantPublicId,
+            Integer isDeleted
+    );
 }

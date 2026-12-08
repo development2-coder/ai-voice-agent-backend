@@ -125,6 +125,33 @@ public class CampaignController {
     }
 
 
+
+    /**
+     * Gets campaigns belonging to a specified tenant.
+     *
+     * <p>Only SUPER_ADMIN can use this endpoint.</p>
+     *
+     * @param tenantPublicId tenant public identifier
+     * @return campaigns for the selected tenant
+     */
+    @Operation(summary = "Get Campaigns By Tenant Public ID")
+    @RequiresPermission("CAMPAIGN_VIEW")
+    @GetMapping("/tenant/{tenantPublicId}")
+    public ResponseEntity<ApiResponse<PageResponse<CampaignResponse>>>
+    getByTenantPublicId(
+            @PathVariable String tenantPublicId) {
+
+        PageResponse<CampaignResponse> response =
+                campaignService.getByTenantPublicId(tenantPublicId);
+
+        return ResponseBuilder.success(
+                response,
+                "Tenant campaigns fetched successfully."
+        );
+    }
+
+
+
     /**
      * Gets Campaign Flow variables.
      *

@@ -30,6 +30,16 @@ public class TtsSynthesisRequest {
     private String callId;
 
     /**
+     * Provider selected by the runtime resolver.
+     */
+    private String provider;
+
+    /**
+     * Model selected by the runtime resolver.
+     */
+    private String model;
+
+    /**
      * Target language code.
      *
      * <p>
@@ -46,6 +56,22 @@ public class TtsSynthesisRequest {
      * </p>
      */
     private String speaker;
+
+    /**
+     * ElevenLabs voice identifier.
+     *
+     * <p>
+     * This is separate from the Sarvam speaker name.
+     * Sarvam uses values such as "shubh" or "priya",
+     * whereas ElevenLabs requires a unique voice ID.
+     * </p>
+     *
+     * <p>
+     * If this value is not provided, the provider uses
+     * ELEVENLABS_DEFAULT_VOICE_ID from the environment.
+     * </p>
+     */
+    private String voiceId;
 
     /**
      * Text to be converted into speech.
@@ -77,4 +103,29 @@ public class TtsSynthesisRequest {
      * conversation turn.
      */
     private boolean finalResponse;
+
+    /**
+     * ElevenLabs voice stability (0.0 to 1.0).
+     */
+    private Double stability;
+
+    /**
+     * ElevenLabs similarity boost (0.0 to 1.0).
+     */
+    private Double similarityBoost;
+
+    /**
+     * ElevenLabs style exaggeration (0.0 to 1.0).
+     */
+    private Double style;
+
+    /**
+     * ElevenLabs speech speed.
+     */
+    private Double speed;
+
+    /**
+     * ElevenLabs speaker boost.
+     */
+    private Boolean speakerBoost;
 }

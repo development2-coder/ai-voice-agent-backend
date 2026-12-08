@@ -20,10 +20,17 @@ import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-
+import com.infinitio.aivoiceplatform.callrecording.service.CallRecordingRecoveryService;
+import com.infinitio.aivoiceplatform.telephony.constants.TelephonyConstants;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
-
+import com.infinitio.aivoiceplatform.callsession.repository.CallSessionRepository;
+import com.infinitio.aivoiceplatform.callsession.service.CallSessionUpdateService;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 /**
  * Provider-independent telephony orchestration service.
  *
@@ -57,6 +64,12 @@ public class TelephonyServiceImpl
     private final CallRepository
             callRepository;
 
+    private final CallSessionRepository
+            callSessionRepository;
+
+    private final CallSessionUpdateService
+            callSessionUpdateService;
+
     private final TelephonyCallStateService
             telephonyCallStateService;
 
@@ -65,6 +78,25 @@ public class TelephonyServiceImpl
 
     private final DialerCallWebhookService
             dialerCallWebhookService;
+
+    private final CallRecordingRecoveryService callRecordingRecoveryService;
+
+    private final ScheduledExecutorService telephonyHangupScheduler;
+
+    /*
+     * Prevent duplicate retry chains for the same provider call.
+     */
+    private final Set<String> hangupRetriesInProgress =
+            ConcurrentHashMap.newKeySet();
+
+    private static final int MAX_HANGUP_ATTEMPTS = 4;
+
+    /*
+     * Delays before attempts 2, 3 and 4.
+     */
+    private static final long[] HANGUP_RETRY_DELAYS_SECONDS = {
+            2, 5, 10
+    };
 
     @Override
     public NumberResponseDto provisionNumber(
@@ -129,9 +161,18 @@ public class TelephonyServiceImpl
                         request.getToNumber()
                 );
 
-        callRepository.save(
-                call
-        );
+//        callRepository.save(
+//                call
+//        );
+
+        /*
+         * Synchronize CallSession when the provider confirms
+         * a terminal call status.
+         *
+         * This ensures that webhook-driven call completion
+         * also terminates the associated CallSession.
+         */
+//        synchronizeCallSessionTerminalStatus(call);
 
         try {
 
@@ -274,9 +315,13 @@ public class TelephonyServiceImpl
                         event
                 );
 
-        callRepository.save(
-                call
-        );
+        callRepository.save(call);
+
+        /*
+         * Synchronize CallSession if the provider webhook
+         * confirms a terminal call status.
+         */
+        synchronizeCallSessionTerminalStatus(call);
 
         /*
          * 2. Persist normalized provider event.
@@ -333,20 +378,561 @@ public class TelephonyServiceImpl
             String providerCode,
             HangupCallRequestDto request) {
 
+        if (providerCode == null || providerCode.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Telephony provider code is required."
+            );
+        }
+
+        if (request == null
+                || request.getProviderCallId() == null
+                || request.getProviderCallId().isBlank()) {
+
+            throw new IllegalArgumentException(
+                    "Provider call ID is required to hang up a call."
+            );
+        }
+
+        String providerCallId = request.getProviderCallId();
+
+        TelephonyProvider provider = getProvider(providerCode);
+
         log.info(
-                "Hanging up call. provider={}",
-                providerCode
+                "Call hangup requested. provider={}, providerCallId={}",
+                providerCode,
+                providerCallId
         );
 
-        TelephonyProvider provider =
-                getProvider(
-                        providerCode
+        String retryKey = providerCode.trim().toLowerCase(Locale.ROOT)
+                + ":" + providerCallId;
+
+        if (!hangupRetriesInProgress.add(retryKey)) {
+
+            log.info(
+                    "Hangup already in progress; duplicate request ignored. "
+                            + "provider={}, providerCallId={}",
+                    providerCode,
+                    providerCallId
+            );
+
+            return;
+        }
+
+        try {
+
+            provider.hangupCall(request);
+
+            log.info(
+                    "Provider accepted hangup request. "
+                            + "provider={}, providerCallId={}",
+                    providerCode,
+                    providerCallId
+            );
+
+            /*
+             * A successful HTTP response is not proof that the
+             * call has actually disconnected.
+             */
+            if (reconcileTerminalCallStatus(provider, providerCallId)) {
+
+                hangupRetriesInProgress.remove(retryKey);
+
+            } else {
+
+                scheduleHangupRetryTask(
+                        retryKey,
+                        providerCode,
+                        request,
+                        2
+                );
+            }
+
+        } catch (RuntimeException hangupException) {
+
+            log.warn(
+                    "Provider hangup attempt failed. Checking provider status "
+                            + "before scheduling retry. provider={}, providerCallId={}",
+                    providerCode,
+                    providerCallId,
+                    hangupException
+            );
+
+            if (reconcileTerminalCallStatus(provider, providerCallId)) {
+
+                hangupRetriesInProgress.remove(retryKey);
+
+                log.info(
+                        "Provider confirms call is already terminal. "
+                                + "provider={}, providerCallId={}",
+                        providerCode,
+                        providerCallId
                 );
 
-        provider.hangupCall(
-                request
+            } else {
+
+                scheduleHangupRetryTask(
+                        retryKey,
+                        providerCode,
+                        request,
+                        2
+                );
+            }
+        }
+
+
+
+        /*
+         * Preserve your existing Exotel recording-recovery behaviour.
+         */
+        if (TelephonyConstants.PROVIDER_EXOTEL
+                .equalsIgnoreCase(providerCode)) {
+
+            Call call = callRepository
+                    .findByProviderCallId(providerCallId)
+                    .orElse(null);
+
+            if (call != null) {
+
+                try {
+
+                    callRecordingRecoveryService.recoverRecording(
+                            call.getPublicId(),
+                            providerCallId
+                    );
+
+                } catch (RuntimeException recoveryException) {
+
+                    log.warn(
+                            "Recording recovery request failed after hangup. "
+                                    + "callPublicId={}, providerCallId={}",
+                            call.getPublicId(),
+                            providerCallId,
+                            recoveryException
+                    );
+                }
+
+            } else {
+
+                log.warn(
+                        "Cannot request recording recovery because the call "
+                                + "was not found. providerCallId={}",
+                        providerCallId
+                );
+            }
+        }
+    }
+
+    private void scheduleHangupRetryTask(
+            String retryKey,
+            String providerCode,
+            HangupCallRequestDto request,
+            int attemptNumber) {
+
+        if (attemptNumber > MAX_HANGUP_ATTEMPTS) {
+
+            hangupRetriesInProgress.remove(retryKey);
+
+            log.error(
+                    "Provider hangup remains unconfirmed after all attempts. "
+                            + "provider={}, providerCallId={}, attempts={}",
+                    providerCode,
+                    request.getProviderCallId(),
+                    MAX_HANGUP_ATTEMPTS
+            );
+
+            return;
+        }
+
+        long delaySeconds =
+                HANGUP_RETRY_DELAYS_SECONDS[attemptNumber - 2];
+
+        try {
+
+            telephonyHangupScheduler.schedule(() -> {
+
+                String providerCallId = request.getProviderCallId();
+
+                TelephonyProvider provider = getProvider(providerCode);
+
+                try {
+
+                    log.warn(
+                            "Executing provider hangup retry. "
+                                    + "provider={}, providerCallId={}, attempt={}/{}",
+                            providerCode,
+                            providerCallId,
+                            attemptNumber,
+                            MAX_HANGUP_ATTEMPTS
+                    );
+
+                    provider.hangupCall(request);
+
+                    log.info(
+                            "Provider accepted hangup retry. "
+                                    + "provider={}, providerCallId={}, attempt={}",
+                            providerCode,
+                            providerCallId,
+                            attemptNumber
+                    );
+
+                    if (reconcileTerminalCallStatus(
+                            provider,
+                            providerCallId
+                    )) {
+
+                        hangupRetriesInProgress.remove(retryKey);
+
+                    } else if (attemptNumber >= MAX_HANGUP_ATTEMPTS) {
+
+                        hangupRetriesInProgress.remove(retryKey);
+
+                        log.error(
+                                "Hangup accepted but terminal status was not "
+                                        + "confirmed within retry limit. "
+                                        + "provider={}, providerCallId={}",
+                                providerCode,
+                                providerCallId
+                        );
+
+                    } else {
+
+                        scheduleHangupRetryTask(
+                                retryKey,
+                                providerCode,
+                                request,
+                                attemptNumber + 1
+                        );
+                    }
+
+                } catch (RuntimeException retryException) {
+
+                    log.warn(
+                            "Provider hangup retry failed. "
+                                    + "provider={}, providerCallId={}, attempt={}/{}",
+                            providerCode,
+                            providerCallId,
+                            attemptNumber,
+                            MAX_HANGUP_ATTEMPTS,
+                            retryException
+                    );
+
+                    if (reconcileTerminalCallStatus(
+                            provider,
+                            providerCallId
+                    )) {
+
+                        hangupRetriesInProgress.remove(retryKey);
+
+                        log.info(
+                                "Provider confirms call terminal after failed retry. "
+                                        + "provider={}, providerCallId={}",
+                                providerCode,
+                                providerCallId
+                        );
+
+                    } else if (attemptNumber >= MAX_HANGUP_ATTEMPTS) {
+
+                        hangupRetriesInProgress.remove(retryKey);
+
+                        log.error(
+                                "Hangup could not be confirmed after retry limit. "
+                                        + "provider={}, providerCallId={}",
+                                providerCode,
+                                providerCallId
+                        );
+
+                    } else {
+
+                        scheduleHangupRetryTask(
+                                retryKey,
+                                providerCode,
+                                request,
+                                attemptNumber + 1
+                        );
+                    }
+                }
+
+            }, delaySeconds, TimeUnit.SECONDS);
+
+        } catch (RuntimeException schedulingException) {
+
+            hangupRetriesInProgress.remove(retryKey);
+
+            log.error(
+                    "Unable to schedule provider hangup retry. "
+                            + "provider={}, providerCallId={}",
+                    providerCode,
+                    request.getProviderCallId(),
+                    schedulingException
+            );
+        }
+    }
+
+    /**
+     * Retrieves provider call details and applies the normalized event
+     * only when the provider confirms a terminal status.
+     *
+     * @param provider configured telephony provider
+     * @param providerCallId provider-specific call identifier
+     * @return true when a terminal status was confirmed and persisted
+     */
+    private boolean reconcileTerminalCallStatus(
+            TelephonyProvider provider,
+            String providerCallId) {
+
+        try {
+            NormalizedCallEventDto event =
+                    provider.getCallDetails(providerCallId);
+
+            if (event == null
+                    || event.getEvent() == null
+                    || event.getEvent().isBlank()) {
+
+                log.warn(
+                        "Provider status reconciliation returned no usable "
+                                + "event. providerCallId={}",
+                        providerCallId
+                );
+
+                return false;
+            }
+
+            String eventName = event.getEvent().trim();
+
+            boolean terminal = switch (
+                    eventName.toUpperCase(java.util.Locale.ROOT)) {
+                case "COMPLETED",
+                     "ENDED",
+                     "FAILED",
+                     "BUSY",
+                     "NO_ANSWER",
+                     "CANCELLED",
+                     "CANCELED",
+                     "REJECTED" -> true;
+                default -> false;
+            };
+
+            if (!terminal) {
+                log.info(
+                        "Provider call is not yet confirmed terminal. "
+                                + "providerCallId={}, event={}",
+                        providerCallId,
+                        eventName
+                );
+                return false;
+            }
+
+            /*
+             * Route through the normal event-processing method so call
+             * state, event history and AI Dialer synchronization stay
+             * consistent with webhook-driven updates.
+             */
+            if (event.getPayload() != null) {
+                processInboundCall(
+                        provider.getProviderCode(),
+                        event.getPayload()
+                );
+            } else {
+                processNormalizedEvent(
+                        provider.getProviderCode(),
+                        event
+                );
+            }
+
+            Call updatedCall = callRepository
+                    .findByProviderCallId(providerCallId)
+                    .orElse(null);
+
+            return updatedCall != null
+                    && isTerminalCallStatus(updatedCall.getStatus());
+
+        } catch (RuntimeException exception) {
+            log.warn(
+                    "Unable to reconcile provider call status. "
+                            + "providerCallId={}",
+                    providerCallId,
+                    exception
+            );
+            return false;
+        }
+    }
+
+    /**
+     * Applies a normalized provider event to the application call.
+     *
+     * @param providerCode telephony provider code
+     * @param event normalized provider event
+     * @return processed normalized event
+     */
+    private NormalizedCallEventDto processNormalizedEvent(
+            String providerCode,
+            NormalizedCallEventDto event) {
+
+        if (event == null) {
+            log.warn(
+                    "Provider returned an empty normalized event. provider={}",
+                    providerCode
+            );
+            return null;
+        }
+
+        String providerCallId = event.getProviderCallId();
+
+        if (providerCallId == null || providerCallId.isBlank()) {
+            log.warn(
+                    "Normalized event has no provider call ID. provider={}",
+                    providerCode
+            );
+            return event;
+        }
+
+        Call call = callRepository
+                .findByProviderCallId(providerCallId)
+                .orElse(null);
+
+        if (call == null) {
+            log.warn(
+                    "Call not found for providerCallId={}",
+                    providerCallId
+            );
+            return event;
+        }
+
+        telephonyCallStateService.updateFromWebhookEvent(call, event);
+        callRepository.save(call);
+
+        /*
+         * Reconciliation can also discover a terminal provider
+         * status. Keep CallSession synchronized with Call.
+         */
+        synchronizeCallSessionTerminalStatus(call);
+
+        telephonyCallEventService.save(call, event);
+        dialerCallWebhookService.synchronize(event);
+
+        log.info(
+                "Telephony call processed. callPublicId={}, "
+                        + "providerCallId={}, event={}",
+                call.getPublicId(),
+                providerCallId,
+                event.getEvent()
+        );
+
+        return event;
+    }
+
+    @Override
+    public NormalizedCallEventDto reconcileCallStatus(
+            String providerCode,
+            String providerCallId) {
+
+        if (providerCallId == null || providerCallId.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Provider call ID is required for reconciliation."
+            );
+        }
+
+        TelephonyProvider provider = getProvider(providerCode);
+
+        NormalizedCallEventDto event =
+                provider.getCallDetails(providerCallId);
+
+        if (event == null) {
+            log.warn(
+                    "Provider returned no call details. "
+                            + "provider={}, providerCallId={}",
+                    providerCode,
+                    providerCallId
+            );
+            return null;
+        }
+
+        if (event.getProviderCallId() == null
+                || !providerCallId.equals(event.getProviderCallId())) {
+            log.error(
+                    "Provider call details ID mismatch. "
+                            + "requestedCallId={}, returnedCallId={}",
+                    providerCallId,
+                    event.getProviderCallId()
+            );
+            return null;
+        }
+
+        return processNormalizedEvent(providerCode, event);
+    }
+
+    /**
+     * Synchronizes the associated CallSession when the master
+     * Call reaches a terminal status.
+     *
+     * This operation is idempotent because endCallSession()
+     * already protects against duplicate termination.
+     *
+     * @param call updated master Call
+     */
+    private void synchronizeCallSessionTerminalStatus(Call call) {
+
+        if (call == null
+                || call.getPublicId() == null
+                || !isTerminalCallStatus(call.getStatus())) {
+
+            return;
+        }
+
+        String callPublicId = call.getPublicId();
+
+        boolean sessionExists =
+                callSessionRepository.existsByCallId(callPublicId);
+
+        if (!sessionExists) {
+
+            log.debug(
+                    "No CallSession exists for terminal Call. "
+                            + "callPublicId={}, status={}",
+                    callPublicId,
+                    call.getStatus()
+            );
+
+            return;
+        }
+
+        callSessionUpdateService.endCallSession(
+                callPublicId
+        );
+
+        log.info(
+                "CallSession synchronized with terminal Call status. "
+                        + "callPublicId={}, callStatus={}",
+                callPublicId,
+                call.getStatus()
         );
     }
+
+    /**
+     * Checks whether a stored call status is terminal.
+     *
+     * @param status stored call status
+     * @return true when terminal
+     */
+    private boolean isTerminalCallStatus(String status) {
+        if (status == null) {
+            return false;
+        }
+
+        return switch (status.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "COMPLETED",
+                 "ENDED",
+                 "FAILED",
+                 "BUSY",
+                 "NO_ANSWER",
+                 "CANCELLED",
+                 "CANCELED",
+                 "REJECTED" -> true;
+            default -> false;
+        };
+    }
+
+
 
     /**
      * Resolves a telephony provider from the registry.

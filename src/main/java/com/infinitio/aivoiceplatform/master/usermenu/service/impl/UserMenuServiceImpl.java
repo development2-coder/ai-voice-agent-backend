@@ -29,6 +29,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.List;
 
 /**
  * User Menu Service Implementation.
@@ -301,6 +304,37 @@ public class UserMenuServiceImpl
                 userMenu
         );
     }
+
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UserMenuResponse> getByUserPublicId(
+            String userPublicId) {
+
+        validateManagementAccess();
+
+        if (userPublicId == null || userPublicId.isBlank()) {
+            throw new BadRequestException(
+                    "User public ID is required."
+            );
+        }
+
+        User targetUser = getTargetUser(
+                userPublicId.trim()
+        );
+
+        validateTargetUser(targetUser);
+
+        return userMenuRepository
+                .findByUser_PublicIdAndIsDeleted(
+                        targetUser.getPublicId(),
+                        NOT_DELETED
+                )
+                .stream()
+                .map(userMenuMapper::toResponse)
+                .toList();
+    }
+
 
 
     // =========================================================
@@ -852,5 +886,126 @@ public class UserMenuServiceImpl
                     UserMenuMessages.USER_MENU_ONLY_FOR_USER
             );
         }
+    }
+
+    @Override
+    @Transactional
+    public List<UserMenuResponse> assignMenus(
+            String userPublicId,
+            List<String> menuPublicIds) {
+
+        validateManagementAccess();
+
+        if (userPublicId == null || userPublicId.isBlank()) {
+            throw new BadRequestException(
+                    "User public ID is required."
+            );
+        }
+
+        if (menuPublicIds == null) {
+            throw new BadRequestException(
+                    "Menu public IDs are required."
+            );
+        }
+
+        Set<String> uniqueMenuPublicIds =
+                new HashSet<>(menuPublicIds);
+
+        if (uniqueMenuPublicIds.size() != menuPublicIds.size()) {
+            throw new BadRequestException(
+                    "Duplicate menu public IDs are not allowed."
+            );
+        }
+
+        User targetUser = getTargetUser(userPublicId.trim());
+
+        validateTargetUser(targetUser);
+
+        Long currentUserId =
+                currentUserService.getCurrentUserId();
+
+        /*
+         * Hide the user's current non-deleted menu assignments first.
+         * This preserves existing records and audit history.
+         */
+        List<UserMenu> existingAssignments =
+                userMenuRepository.findByUser_PublicIdAndIsDeleted(
+                        targetUser.getPublicId(),
+                        NOT_DELETED
+                );
+
+        for (UserMenu assignment : existingAssignments) {
+            assignment.setIsVisible(0);
+            assignment.setUpdatedBy(currentUserId);
+        }
+
+        userMenuRepository.saveAll(existingAssignments);
+
+        /*
+         * Validate and enable every requested menu.
+         */
+        for (String menuPublicId : uniqueMenuPublicIds) {
+
+            if (menuPublicId == null || menuPublicId.isBlank()) {
+                throw new BadRequestException(
+                        "Menu public ID cannot be blank."
+                );
+            }
+
+            Menu menu = menuValidator.validateAndGet(
+                    menuPublicId.trim()
+            );
+
+            validateMenu(menu);
+            validateAdminMenuAccess(menu);
+
+            UserMenu assignment =
+                    userMenuRepository.findByUser_IdAndMenu_Id(
+                            targetUser.getId(),
+                            menu.getId()
+                    ).orElse(null);
+
+            if (assignment == null) {
+
+                assignment = UserMenu.builder()
+                        .user(targetUser)
+                        .menu(menu)
+                        .isVisible(VISIBLE)
+                        .isActive(ACTIVE)
+                        .isDeleted(NOT_DELETED)
+                        .createdBy(currentUserId)
+                        .build();
+
+            } else {
+
+                /*
+                 * Restore an existing row, including a previously
+                 * soft-deleted row, rather than inserting a duplicate.
+                 */
+                assignment.setIsActive(ACTIVE);
+                assignment.setIsDeleted(NOT_DELETED);
+                assignment.setDeletedAt(null);
+                assignment.setIsVisible(VISIBLE);
+                assignment.setUpdatedBy(currentUserId);
+            }
+
+            userMenuRepository.save(assignment);
+        }
+
+        log.info(
+                "User menu assignments saved. userPublicId={}, actorUserId={}, menuCount={}",
+                targetUser.getPublicId(),
+                currentUserId,
+                uniqueMenuPublicIds.size()
+        );
+
+        return userMenuRepository
+                .findByUser_PublicIdAndIsDeleted(
+                        targetUser.getPublicId(),
+                        NOT_DELETED
+                )
+                .stream()
+                .map(userMenuMapper::toResponse)
+                .toList();
     }
 }

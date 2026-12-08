@@ -131,4 +131,11 @@ public final class SarvamStreamingConstants {
      */
     public static final String FIELD_LANGUAGE =
             "language";
+
+    /**
+     * Language detection confidence returned by
+     * Sarvam realtime transcript.final event.
+     */
+    public static final String FIELD_LANGUAGE_CONFIDENCE =
+            "language_confidence";
 }

@@ -59,4 +59,10 @@ public interface OrganizationRepository
             Integer isDeleted,
             Pageable pageable
     );
+
+    Page<Organization> findByIdAndIsDeleted(
+            Long id,
+            Integer isDeleted,
+            Pageable pageable
+    );
 }

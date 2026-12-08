@@ -63,6 +63,7 @@ public interface TenantMapper {
             target = "deletedAt",
             ignore = true
     )
+    @Mapping(target = "tenantCode", ignore = true)
     Tenant toEntity(
             CreateTenantRequest request
     );
@@ -129,6 +130,7 @@ public interface TenantMapper {
             target = "isActive",
             ignore = true
     )
+    @Mapping(target = "tenantCode", ignore = true)
     void updateEntity(
             UpdateTenantRequest request,
             @MappingTarget Tenant entity

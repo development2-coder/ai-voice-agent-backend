@@ -16,7 +16,9 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
-
+import org.springframework.beans.factory.annotation.Value;
+import java.util.Arrays;
+import java.util.stream.Collectors;
 import java.util.List;
 
 /**
@@ -35,6 +37,24 @@ public class SecurityConfig {
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
 
     private final PasswordEncoder passwordEncoder;
+
+    @Value("${cors.allowed-origins}")
+    private String allowedOrigins;
+
+    @Value("${cors.allowed-methods}")
+    private String allowedMethods;
+
+    @Value("${cors.allowed-headers}")
+    private String allowedHeaders;
+
+    @Value("${cors.exposed-headers}")
+    private String exposedHeaders;
+
+    @Value("${cors.allow-credentials:true}")
+    private boolean allowCredentials;
+
+    @Value("${cors.max-age:3600}")
+    private long maxAge;
 
 
     // =========================================================
@@ -150,6 +170,16 @@ public class SecurityConfig {
                                 "/swagger-ui.html"
                         ).permitAll()
 
+                                // -------------------------------------------------
+                                // ACTUATOR MONITORING
+                                // -------------------------------------------------
+
+                                .requestMatchers(
+                                        "/actuator/health",
+                                        "/actuator/info",
+                                        "/actuator/prometheus"
+                                ).permitAll()
+
                         // -------------------------------------------------
                         // TTS AUDIO
                         // -------------------------------------------------
@@ -191,6 +221,13 @@ public class SecurityConfig {
                                 "/**"
                         ).permitAll()
 
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/telephony/exotel/transfer-check",
+                                "/api/v1/telephony/exotel/transfer",
+                                "/api/v1/telephony/exotel/transfer-announcement"
+                        ).permitAll()
+
                         // -------------------------------------------------
                         // EVERYTHING ELSE
                         // -------------------------------------------------
@@ -223,62 +260,37 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
 
-        CorsConfiguration configuration =
-                new CorsConfiguration();
+        CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOrigins(
-                List.of(
-                        "http://localhost:3000",
-                        "http://localhost:5173",
-                        "http://192.168.1.12:5173",
-                        "http://192.168.1.10:5173",
-                        "http://localhost:5174",
-                        "http://localhost:6111",
-                        "http://45.114.143.153:6111",
-                        "https://Infitalk.infinitiodigital.com"
-                )
-        );
+        configuration.setAllowedOrigins(parseCorsValues(allowedOrigins));
 
-        configuration.setAllowedMethods(
-                List.of(
-                        "GET",
-                        "POST",
-                        "PUT",
-                        "PATCH",
-                        "DELETE",
-                        "OPTIONS"
-                )
-        );
+        configuration.setAllowedMethods(parseCorsValues(allowedMethods));
 
-        configuration.setAllowedHeaders(
-                List.of(
-                        "Authorization",
-                        "Content-Type",
-                        "Accept",
-                        "Origin",
-                        "X-Requested-With"
-                )
-        );
+        configuration.setAllowedHeaders(parseCorsValues(allowedHeaders));
 
-        configuration.setExposedHeaders(
-                List.of(
-                        "Authorization"
-                )
-        );
+        configuration.setExposedHeaders(parseCorsValues(exposedHeaders));
 
-        configuration.setAllowCredentials(true);
+        configuration.setAllowCredentials(allowCredentials);
 
-        configuration.setMaxAge(3600L);
+        configuration.setMaxAge(maxAge);
 
         UrlBasedCorsConfigurationSource source =
                 new UrlBasedCorsConfigurationSource();
 
-        source.registerCorsConfiguration(
-                "/**",
-                configuration
-        );
+        source.registerCorsConfiguration("/**", configuration);
+
+        log.info("CORS configuration loaded successfully.");
+        log.info("Allowed Origins: {}", configuration.getAllowedOrigins());
 
         return source;
+    }
+
+    private List<String> parseCorsValues(String values) {
+
+        return Arrays.stream(values.split(","))
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .collect(Collectors.toList());
     }
 
 

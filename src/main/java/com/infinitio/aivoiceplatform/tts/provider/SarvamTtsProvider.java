@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityMetricsService;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
@@ -19,7 +20,7 @@ import com.infinitio.aivoiceplatform.tts.constant.TtsMessages;
 import com.infinitio.aivoiceplatform.tts.dto.runtime.TtsSynthesisRequest;
 import com.infinitio.aivoiceplatform.tts.dto.runtime.TtsSynthesisResponse;
 import com.infinitio.aivoiceplatform.tts.streaming.TtsAudioStreamListener;
-
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityCallRecorder;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -66,6 +67,11 @@ public class SarvamTtsProvider implements TtsProvider {
      * Runtime TTS configuration.
      */
     private final TtsProperties ttsProperties;
+
+    private final VoiceQualityMetricsService
+            voiceQualityMetricsService;
+
+    private final VoiceQualityCallRecorder voiceQualityCallRecorder;
 
     /**
      * {@inheritDoc}
@@ -148,6 +154,13 @@ public class SarvamTtsProvider implements TtsProvider {
                 resolveOutputAudioCodec();
 
         log.info(
+                "TTS_OUTBOUND_FORMAT: callId={}, codec={}, sampleRate={}",
+                request.getCallId(),
+                outputAudioCodec,
+                speechSampleRate
+        );
+
+        log.info(
                 "Starting Sarvam TTS synthesis. " +
                         "callId={}, language={}, speaker={}, " +
                         "textLength={}, finalResponse={}, streaming={}",
@@ -205,10 +218,17 @@ public class SarvamTtsProvider implements TtsProvider {
             );
 
             long requestStartNanos = System.nanoTime();
+            AtomicLong httpResponseNanos = new AtomicLong(0L);
             AtomicLong firstAudioNanos = new AtomicLong(0L);
+
+            AtomicLong lastAudioChunkNanos = new AtomicLong(0L);
+            AtomicLong audioChunkCount = new AtomicLong(0L);
+            AtomicLong streamedAudioBytes = new AtomicLong(0L);
 
             AtomicReference<String> providerRequestId =
                     new AtomicReference<>();
+
+            AtomicLong maxChunkIntervalMs = new AtomicLong(0L);
 
             Flux<DataBuffer> audioFlux =
                     sarvamWebClient
@@ -235,6 +255,25 @@ public class SarvamTtsProvider implements TtsProvider {
                                                 .getFirst("x-request-id");
 
                                 providerRequestId.set(requestId);
+
+                                long responseReceivedNanos = System.nanoTime();
+
+                                httpResponseNanos.compareAndSet(
+                                        0L,
+                                        responseReceivedNanos
+                                );
+
+                                log.info(
+                                        "Sarvam TTS response headers received. "
+                                                + "callId={}, requestId={}, status={}, "
+                                                + "responseLatencyMs={}",
+                                        request.getCallId(),
+                                        requestId,
+                                        response.statusCode(),
+                                        TimeUnit.NANOSECONDS.toMillis(
+                                                responseReceivedNanos - requestStartNanos
+                                        )
+                                );
 
                                 log.info(
                                         "Sarvam TTS HTTP response. " +
@@ -302,6 +341,64 @@ public class SarvamTtsProvider implements TtsProvider {
                                                 && audioChunk != null
                                                 && audioChunk.length > 0) {
 
+                                            long currentChunkNanos = System.nanoTime();
+
+                                            long previousChunkNanos =
+                                                    lastAudioChunkNanos.getAndSet(currentChunkNanos);
+
+                                            long chunkIntervalMs =
+                                                    previousChunkNanos == 0L
+                                                            ? -1L
+                                                            : TimeUnit.NANOSECONDS.toMillis(
+                                                            currentChunkNanos - previousChunkNanos
+                                                    );
+
+                                            long chunkIndex = audioChunkCount.incrementAndGet();
+
+                                            long totalStreamedBytes =
+                                                    streamedAudioBytes.addAndGet(audioChunk.length);
+
+
+                                            if (chunkIntervalMs >= 0L) {
+
+                                                maxChunkIntervalMs.updateAndGet(
+                                                        previousMaximum ->
+                                                                Math.max(
+                                                                        previousMaximum,
+                                                                        chunkIntervalMs
+                                                                )
+                                                );
+                                            }
+
+                                            log.debug(
+                                                    "Sarvam TTS chunk timing. " +
+                                                            "callId={}, requestId={}, chunkIndex={}, " +
+                                                            "chunkBytes={}, chunkIntervalMs={}, " +
+                                                            "maxChunkIntervalMs={}, totalStreamedBytes={}",
+                                                    request.getCallId(),
+                                                    providerRequestId.get(),
+                                                    chunkIndex,
+                                                    audioChunk.length,
+                                                    chunkIntervalMs,
+                                                    maxChunkIntervalMs.get(),
+                                                    totalStreamedBytes
+                                            );
+
+                                            if (chunkIndex == 1) {
+                                                log.info(
+                                                        "FIRST SARVAM TTS AUDIO CHUNK. "
+                                                                + "callId={}, firstChunkLatencyMs={}, "
+                                                                + "chunkBytes={}, contentType={}",
+                                                        request.getCallId(),
+                                                        TimeUnit.NANOSECONDS.toMillis(
+                                                                currentChunkNanos - requestStartNanos
+                                                        ),
+                                                        audioChunk.length,
+                                                        resolveContentType(outputAudioCodec)
+                                                );
+                                            }
+
+
                                             listener.onAudioChunk(
                                                     audioChunk,
                                                     resolveContentType(
@@ -320,6 +417,31 @@ public class SarvamTtsProvider implements TtsProvider {
                             )
                             .collectList()
                             .block();
+
+
+            long firstAudioLatencyMs =
+                    firstAudioNanos.get() == 0L
+                            ? -1L
+                            : TimeUnit.NANOSECONDS.toMillis(
+                            firstAudioNanos.get() - requestStartNanos
+                    );
+
+            log.info(
+                    "Sarvam TTS stream summary. " +
+                            "callId={}, requestId={}, chunkCount={}, " +
+                            "streamedAudioBytes={}, firstAudioLatencyMs={}, " +
+                            "maxChunkIntervalMs={}, elapsedMs={}",
+                    request.getCallId(),
+                    providerRequestId.get(),
+                    audioChunkCount.get(),
+                    streamedAudioBytes.get(),
+                    firstAudioLatencyMs,
+                    maxChunkIntervalMs.get(),
+                    TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - requestStartNanos
+                    )
+            );
+
 
             byte[] audioBytes =
                     combineAudioChunks(
@@ -425,11 +547,37 @@ public class SarvamTtsProvider implements TtsProvider {
                     completedNanos - requestStartNanos
             );
 
-            long firstAudioLatencyMs = firstAudioNanos.get() == 0L
+            voiceQualityMetricsService.recordLatency(
+                    "tts",
+                    PROVIDER_CODE,
+                    totalLatencyMs
+            );
+
+            voiceQualityCallRecorder.recordTtsLatency(
+                    request.getCallId(),
+                    PROVIDER_CODE,
+                    totalLatencyMs
+            );
+
+            // Reuse the firstAudioLatencyMs variable already declared earlier.
+            firstAudioLatencyMs = firstAudioNanos.get() == 0L
                     ? -1L
                     : TimeUnit.NANOSECONDS.toMillis(
                     firstAudioNanos.get() - requestStartNanos
             );
+
+            if (firstAudioLatencyMs >= 0) {
+
+                voiceQualityMetricsService.recordFirstAudioLatency(
+                        PROVIDER_CODE,
+                        firstAudioLatencyMs
+                );
+
+                voiceQualityCallRecorder.recordFirstAudioLatency(
+                        request.getCallId(),
+                        firstAudioLatencyMs
+                );
+            }
 
             log.info(
                     "Sarvam TTS latency. callId={}, requestId={}, " +
@@ -489,6 +637,15 @@ public class SarvamTtsProvider implements TtsProvider {
             long latencyMs =
                     System.currentTimeMillis()
                             - startTime;
+
+            voiceQualityMetricsService.recordProviderError(
+                    "tts",
+                    PROVIDER_CODE
+            );
+
+            voiceQualityCallRecorder.recordError(
+                    request.getCallId()
+            );
 
             log.error(
                     "Sarvam TTS synthesis failed. " +

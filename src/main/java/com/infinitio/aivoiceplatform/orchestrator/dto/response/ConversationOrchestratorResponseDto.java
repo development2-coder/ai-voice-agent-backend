@@ -131,4 +131,6 @@ public class ConversationOrchestratorResponseDto {
      * Runtime context returned by the flow.
      */
     private Map<String, Object> context;
+
+    private boolean warmTransferPending;
 }

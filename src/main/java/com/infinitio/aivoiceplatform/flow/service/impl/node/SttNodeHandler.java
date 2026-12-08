@@ -16,7 +16,7 @@ import com.infinitio.aivoiceplatform.stt.service.SttRuntimeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-
+import com.infinitio.aivoiceplatform.flow.service.FlowContextService;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Map;
@@ -99,6 +99,8 @@ public class SttNodeHandler
             runtimeConfigurationResolver;
 
     private final ObjectMapper objectMapper;
+
+    private final FlowContextService flowContextService;
 
     private static final String CURRENT_USER_LANGUAGE =
             FlowExecutionContextKeys.CURRENT_USER_LANGUAGE;
@@ -224,9 +226,13 @@ public class SttNodeHandler
 
         boolean finalTranscript =
                 getBooleanValue(
-                        context,
+                        nodeConfiguration,
                         FINAL_TRANSCRIPT,
-                        true
+                        getBooleanValue(
+                                context,
+                                FINAL_TRANSCRIPT,
+                                true
+                        )
                 );
 
         SttTranscriptionRequest request =
@@ -492,21 +498,23 @@ public class SttNodeHandler
                         LANGUAGE
                 );
 
-        if (hasValue(
-                nodeLanguage
-        )) {
+        if (hasValue(nodeLanguage)) {
 
-            String language =
-                    String.valueOf(
-                            nodeLanguage
-                    ).trim();
-
-            log.debug(
-                    "Using STT node language override. language={}",
-                    language
+            String language = flowContextService.replaceVariables(
+                    String.valueOf(nodeLanguage).trim(),
+                    context
             );
 
-            return language;
+            if (hasValue(language)
+                    && !language.contains("{{")) {
+
+                log.debug(
+                        "Using resolved STT node language. language={}",
+                        language
+                );
+
+                return language.trim();
+            }
         }
 
         Object agentLanguage =

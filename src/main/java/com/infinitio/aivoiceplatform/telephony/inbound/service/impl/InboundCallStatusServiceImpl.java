@@ -107,19 +107,13 @@ public class InboundCallStatusServiceImpl
 
         validateCall(call);
 
-        if (InboundTelephonyConstants.CALL_STATUS_COMPLETED
-                .equals(call.getStatus())) {
-
-            return call;
-        }
-
-        if (InboundTelephonyConstants.CALL_STATUS_FAILED
-                .equals(call.getStatus())) {
+        if (isTerminalStatus(call.getStatus())) {
 
             log.warn(
-                    "Ignoring COMPLETED update for failed " +
-                            "inbound call. callPublicId={}",
-                    call.getPublicId()
+                    "Ignoring COMPLETED update for terminal inbound call. "
+                            + "callPublicId={}, currentStatus={}",
+                    call.getPublicId(),
+                    call.getStatus()
             );
 
             return call;
@@ -167,19 +161,13 @@ public class InboundCallStatusServiceImpl
 
         validateCall(call);
 
-        if (InboundTelephonyConstants.CALL_STATUS_FAILED
-                .equals(call.getStatus())) {
-
-            return call;
-        }
-
-        if (InboundTelephonyConstants.CALL_STATUS_COMPLETED
-                .equals(call.getStatus())) {
+        if (isTerminalStatus(call.getStatus())) {
 
             log.warn(
-                    "Ignoring FAILED update for completed " +
-                            "inbound call. callPublicId={}",
-                    call.getPublicId()
+                    "Ignoring FAILED update for terminal inbound call. "
+                            + "callPublicId={}, currentStatus={}",
+                    call.getPublicId(),
+                    call.getStatus()
             );
 
             return call;
@@ -267,12 +255,23 @@ public class InboundCallStatusServiceImpl
      * @param status current call status
      * @return true when the status is terminal
      */
-    private boolean isTerminalStatus(
-            String status) {
+    private boolean isTerminalStatus(String status) {
 
-        return InboundTelephonyConstants.CALL_STATUS_COMPLETED
-                .equals(status)
-                || InboundTelephonyConstants.CALL_STATUS_FAILED
-                .equals(status);
+        if (status == null || status.isBlank()) {
+            return false;
+        }
+
+        return switch (status.trim().toUpperCase(
+                java.util.Locale.ROOT)) {
+            case "COMPLETED",
+                 "ENDED",
+                 "FAILED",
+                 "BUSY",
+                 "NO_ANSWER",
+                 "CANCELLED",
+                 "CANCELED",
+                 "REJECTED" -> true;
+            default -> false;
+        };
     }
 }

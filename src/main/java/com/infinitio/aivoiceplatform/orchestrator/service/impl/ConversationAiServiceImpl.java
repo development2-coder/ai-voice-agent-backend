@@ -13,6 +13,7 @@ import com.infinitio.aivoiceplatform.llm.service.LlmRuntimeService;
 import com.infinitio.aivoiceplatform.orchestrator.constant.ConversationOrchestratorConstants;
 import com.infinitio.aivoiceplatform.orchestrator.constant.ConversationOrchestratorMessages;
 import com.infinitio.aivoiceplatform.orchestrator.service.ConversationAiService;
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityMetricsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -21,7 +22,7 @@ import com.infinitio.aivoiceplatform.callsession.dto.CallConversationMessageDto;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityCallRecorder;
 /**
  * Default implementation of Conversation AI Service.
  *
@@ -76,11 +77,18 @@ public class ConversationAiServiceImpl
     private final CallSessionConversationService
             callSessionConversationService;
 
+    private final VoiceQualityCallRecorder voiceQualityCallRecorder;
+
     private static final String SYSTEM_ROLE =
             ConversationOrchestratorConstants.ROLE_SYSTEM;
 
     private static final String LAST_USER_INPUT =
             "lastUserInput";
+
+    private final VoiceQualityMetricsService
+            voiceQualityMetricsService;
+
+    private static final int MAX_AI_NODES_PER_TURN = 10;
 
     /**
      * {@inheritDoc}
@@ -89,6 +97,35 @@ public class ConversationAiServiceImpl
     public FlowExecutionResult processAiWaitingState(
             String callId,
             FlowExecutionResult execution) {
+
+        return processAiWaitingState(
+                callId,
+                execution,
+                0
+        );
+    }
+
+    private FlowExecutionResult processAiWaitingState(
+            String callId,
+            FlowExecutionResult execution,
+            int aiNodeDepth) {
+
+        if (aiNodeDepth >= MAX_AI_NODES_PER_TURN) {
+
+            log.error(
+                    "Maximum consecutive AI nodes exceeded. " +
+                            "callId={}, executionPublicId={}, depth={}",
+                    callId,
+                    execution == null
+                            ? null
+                            : execution.getExecutionPublicId(),
+                    aiNodeDepth
+            );
+
+            throw new IllegalStateException(
+                    "Maximum consecutive AI nodes exceeded."
+            );
+        }
 
         validateExecution(
                 callId,
@@ -165,23 +202,33 @@ public class ConversationAiServiceImpl
         long startTime =
                 System.currentTimeMillis();
 
-        LlmGenerationResponseDto llmResponse =
-                llmRuntimeService.generate(
-                        LlmGenerationRequestDto.builder()
-                                .callId(
-                                        callId
-                                )
-                                .language(
-                                        language
-                                )
-                                .messages(
-                                        messages
-                                )
-                                .finalResponse(
-                                        true
-                                )
-                                .build()
-                );
+        LlmGenerationResponseDto llmResponse;
+
+        try {
+
+            llmResponse =
+                    llmRuntimeService.generate(
+                            LlmGenerationRequestDto.builder()
+                                    .callId(callId)
+                                    .language(language)
+                                    .messages(messages)
+                                    .finalResponse(true)
+                                    .build()
+                    );
+
+        } catch (Exception exception) {
+
+            voiceQualityMetricsService.recordProviderError(
+                    "llm",
+                    "unknown"
+            );
+
+            voiceQualityCallRecorder.recordError(
+                    callId
+            );
+
+            throw exception;
+        }
 
         long latencyMs =
                 System.currentTimeMillis()
@@ -191,6 +238,18 @@ public class ConversationAiServiceImpl
                 callId,
                 execution,
                 llmResponse
+        );
+
+        voiceQualityMetricsService.recordLatency(
+                "llm",
+                llmResponse.getProvider(),
+                latencyMs
+        );
+
+        voiceQualityCallRecorder.recordLlmLatency(
+                callId,
+                llmResponse.getProvider(),
+                latencyMs
         );
 
         log.info(
@@ -231,6 +290,28 @@ public class ConversationAiServiceImpl
                 continuedExecution.isWaitingForAi(),
                 continuedExecution.isCompleted()
         );
+
+        /*
+         * Process the next AI_RESPONSE node immediately
+         * when the Flow reaches another AI waiting state.
+         */
+        if (continuedExecution.isWaitingForAi()) {
+
+            log.info(
+                    "Another AI_RESPONSE node detected. " +
+                            "Processing next AI node. " +
+                            "callId={}, executionPublicId={}, node={}",
+                    callId,
+                    continuedExecution.getExecutionPublicId(),
+                    continuedExecution.getCurrentNodeKey()
+            );
+
+            return processAiWaitingState(
+                    callId,
+                    continuedExecution,
+                    aiNodeDepth + 1
+            );
+        }
 
         return continuedExecution;
     }

@@ -37,7 +37,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import java.util.List;
-
+import com.infinitio.aivoiceplatform.common.util.GeneratedCodeUtil;
 /**
  * Service implementation for Agent.
  *
@@ -94,8 +94,10 @@ public class AgentServiceImpl implements AgentService {
             CreateAgentRequest request) {
 
         log.info(
-                "Creating Agent. Agent Code : {}",
-                request.getAgentCode()
+                "Creating Agent. Agent Name : {}",
+                request != null
+                        ? request.getAgentName()
+                        : null
         );
 
         log.info(
@@ -145,8 +147,38 @@ public class AgentServiceImpl implements AgentService {
                 NOT_DELETED
         );
 
+        /*
+         * Assign a temporary code because agent_code is non-null
+         * and unique in the database. The final code requires
+         * the database-generated Agent ID.
+         */
+        agent.setAgentCode(
+                GeneratedCodeUtil.generateTemporaryCode("TMP")
+        );
+
         Agent savedAgent =
-                agentRepository.save(agent);
+                agentRepository.saveAndFlush(agent);
+
+        /*
+         * Generate the final Agent code using the Admin name
+         * and the database-generated Agent ID.
+         */
+        String generatedAgentCode =
+                GeneratedCodeUtil.generateAgentCode(
+                        savedAgent.getTenant().getTenantName(),
+                        savedAgent.getId()
+                );
+
+        savedAgent.setAgentCode(generatedAgentCode);
+
+        savedAgent =
+                agentRepository.save(savedAgent);
+
+        log.info(
+                "Generated Agent code : {} for Agent ID : {}",
+                generatedAgentCode,
+                savedAgent.getId()
+        );
 
         log.info(
                 "Agent created successfully. Public Id : {}",
@@ -192,6 +224,10 @@ public class AgentServiceImpl implements AgentService {
                 agentValidator.validateAndGet(
                         request.getPublicId()
                 );
+
+        tenantAccessService.validateAgentAccess(
+                existingAgent
+        );
 
         /*
          * If tenantPublicId is provided, validate the new tenant.
@@ -329,6 +365,60 @@ public class AgentServiceImpl implements AgentService {
                 .totalPages(
                         content.isEmpty() ? 0 : 1
                 )
+                .first(true)
+                .last(true)
+                .build();
+    }
+
+
+    // =========================================================
+// GET AGENTS BY TENANT PUBLIC ID
+// =========================================================
+
+    /**
+     * Retrieves non-deleted agents for a selected tenant.
+     *
+     * <p>Only SUPER_ADMIN may request agents for an arbitrary
+     * tenant. Tenant resolution and access validation are
+     * performed on the backend.</p>
+     *
+     * @param tenantPublicId public identifier of the tenant
+     * @return tenant-scoped agent response
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<AgentResponse> getByTenantPublicId(
+            String tenantPublicId) {
+
+        tenantAccessService.validateSuperAdminAccess();
+
+        Tenant tenant =
+                tenantValidator.validateAndGet(tenantPublicId);
+
+        List<Agent> agents =
+                agentRepository.findByTenant_IdAndIsDeleted(
+                        tenant.getId(),
+                        NOT_DELETED
+                );
+
+        List<AgentResponse> content =
+                agents.stream()
+                        .map(agentMapper::toResponse)
+                        .toList();
+
+        log.info(
+                "Fetched agents by tenant. Tenant Public ID: {}, Count: {}",
+                tenant.getPublicId(),
+                content.size()
+        );
+
+        return PageResponse
+                .<AgentResponse>builder()
+                .content(content)
+                .pageNumber(0)
+                .pageSize(content.size())
+                .totalElements(content.size())
+                .totalPages(content.isEmpty() ? 0 : 1)
                 .first(true)
                 .last(true)
                 .build();

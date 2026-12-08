@@ -26,6 +26,7 @@ public interface AgentMapper {
     @Mapping(target = "deletedAt", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
     @Mapping(target = "isActive", ignore = true)
+    @Mapping(target = "agentCode", ignore = true)
     Agent toEntity(CreateAgentRequest request);
 
     @Mapping(
@@ -53,6 +54,7 @@ public interface AgentMapper {
     @Mapping(target = "deletedAt", ignore = true)
     @Mapping(target = "isDeleted", ignore = true)
     @Mapping(target = "isActive", ignore = true)
+    @Mapping(target = "agentCode", ignore = true)
     void updateEntityFromRequest(
             UpdateAgentRequest request,
             @MappingTarget Agent entity

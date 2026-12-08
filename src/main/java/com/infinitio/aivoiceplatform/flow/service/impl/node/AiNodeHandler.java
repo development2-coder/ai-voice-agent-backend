@@ -8,6 +8,8 @@ import com.infinitio.aivoiceplatform.flow.dto.response.FlowNodeExecutionResult;
 import com.infinitio.aivoiceplatform.flow.entity.FlowExecution;
 import com.infinitio.aivoiceplatform.flow.entity.FlowNode;
 import com.infinitio.aivoiceplatform.flow.service.FlowContextService;
+//import com.infinitio.aivoiceplatform.user.repository.UserRepository;
+//import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -50,6 +52,8 @@ public class AiNodeHandler implements FlowNodeHandler {
     private final ObjectMapper objectMapper;
 
     private final FlowContextService flowContextService;
+
+//    private final UserRepository userRepository;
 
     @Override
     public FlowNodeType getNodeType() {
@@ -149,6 +153,33 @@ public class AiNodeHandler implements FlowNodeHandler {
                     temperature
             );
         }
+
+//        String tenantPublicId = String.valueOf(
+//                context.get(FlowExecutionContextKeys.TENANT_ID)
+//        );
+//
+//        if (tenantPublicId.isBlank()
+//                || "null".equalsIgnoreCase(tenantPublicId)) {
+//            throw new IllegalStateException(
+//                    "Tenant ID is missing from AI flow context."
+//            );
+//        }
+//
+//        List<String> departments =
+//                userRepository.findAvailableSupervisorDepartments(
+//                        tenantPublicId
+//                );
+//
+//        if (departments.isEmpty()) {
+//            throw new IllegalStateException(
+//                    "No eligible supervisor departments are configured for this tenant."
+//            );
+//        }
+//
+//        context.put(
+//                "configuredDepartments",
+//                String.join(", ", departments)
+//        );
 
         /*
          * The frontend uses outputVariable.

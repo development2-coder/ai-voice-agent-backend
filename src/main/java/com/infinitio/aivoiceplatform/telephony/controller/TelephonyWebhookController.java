@@ -56,12 +56,15 @@ public class TelephonyWebhookController {
         log.info(
                 "Telephony webhook received. "
                         + "provider={}, callSid={}, status={}, "
-                        + "recordingUrl={}, recordingDuration={}",
+                        + "recordingUrlPresent={}, recordingDuration={}, "
+                        + "parameterNames={}",
                 providerCode,
                 formParameters.getFirst("CallSid"),
                 formParameters.getFirst("Status"),
-                formParameters.getFirst("RecordingUrl"),
-                formParameters.getFirst("RecordingDuration")
+                formParameters.getFirst("RecordingUrl") != null
+                        && !formParameters.getFirst("RecordingUrl").isBlank(),
+                formParameters.getFirst("RecordingDuration"),
+                formParameters.keySet()
         );
 
         String payload =

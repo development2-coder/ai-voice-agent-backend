@@ -62,4 +62,21 @@ public interface SttProvider {
      * @return true when the provider is available
      */
     boolean isAvailable();
+
+    default SttStreamingSession openStreamingSession(
+            String callId,
+            String model,
+            String language,
+            Integer sampleRate,
+            String audioEncoding,
+            SttStreamingListener listener) {
+
+        return openStreamingSession(
+                callId,
+                language,
+                sampleRate,
+                audioEncoding,
+                listener
+        );
+    }
 }

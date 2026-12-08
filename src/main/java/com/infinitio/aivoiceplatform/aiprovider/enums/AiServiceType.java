@@ -1,4 +1,10 @@
+
 package com.infinitio.aivoiceplatform.aiprovider.enums;
 
-public class AiServiceType {
+public enum AiServiceType {
+
+    LLM,
+    STT,
+    TTS,
+    VOICE_CLONING
 }

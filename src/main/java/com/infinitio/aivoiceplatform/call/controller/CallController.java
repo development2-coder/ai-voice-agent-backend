@@ -100,6 +100,24 @@ public class CallController {
         );
     }
 
+    @Operation(summary = "Get Calls By Tenant Public ID")
+    @GetMapping("/tenant/{tenantPublicId}")
+    @RequiresPermission("CALL_VIEW")
+    public ResponseEntity<ApiResponse<List<CallResponse>>>
+    getByTenantPublicId(
+            @PathVariable String tenantPublicId) {
+
+        log.info(
+                "REST Request: Get Calls By Tenant Public ID: {}",
+                tenantPublicId
+        );
+
+        return ResponseBuilder.success(
+                callService.getByTenantPublicId(tenantPublicId),
+                CallMessages.FETCHED_BY_TENANT
+        );
+    }
+
     @Operation(summary = "Get Calls By Campaign Contact")
     @GetMapping("/campaign-contact/{campaignContactPublicId}")
     @RequiresPermission("CALL_VIEW")

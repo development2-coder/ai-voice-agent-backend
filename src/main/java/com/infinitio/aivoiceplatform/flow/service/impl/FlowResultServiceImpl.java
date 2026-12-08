@@ -54,6 +54,10 @@ public class FlowResultServiceImpl
                 status == FlowExecutionStatus.COMPLETED
                         || nodeResult.isCompleted();
 
+        boolean warmTransferPending =
+                status == FlowExecutionStatus.WARM_TRANSFER_PENDING
+                        || nodeResult.isWarmTransferPending();
+
         boolean transferred =
                 status == FlowExecutionStatus.TRANSFERRED
                         || nodeResult.isTransferred();
@@ -99,6 +103,7 @@ public class FlowResultServiceImpl
                 .context(
                         nodeResult.getContext()
                 )
+                .warmTransferPending(warmTransferPending)
                 .build();
     }
 }

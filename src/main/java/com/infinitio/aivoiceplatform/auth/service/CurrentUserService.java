@@ -34,6 +34,7 @@ public class CurrentUserService {
     private static final String SUPER_ADMIN_ROLE = "SUPER_ADMIN";
     private static final String ADMIN_ROLE = "ADMIN";
     private static final String USER_ROLE = "USER";
+    private static final String SUPERVISOR_ROLE = "SUPERVISOR";
 
     private final UserRepository userRepository;
 
@@ -208,6 +209,17 @@ public class CurrentUserService {
      */
     public boolean isUser() {
         return USER_ROLE.equalsIgnoreCase(
+                getCurrentRoleCode()
+        );
+    }
+
+    /**
+     * Checks whether the current user is a Supervisor.
+     *
+     * @return true when current user has SUPERVISOR role
+     */
+    public boolean isSupervisor() {
+        return SUPERVISOR_ROLE.equalsIgnoreCase(
                 getCurrentRoleCode()
         );
     }

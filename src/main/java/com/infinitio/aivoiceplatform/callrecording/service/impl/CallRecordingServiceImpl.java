@@ -24,7 +24,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.infinitio.aivoiceplatform.callsession.entity.CallSession;
+import com.infinitio.aivoiceplatform.callsession.repository.CallSessionRepository;
+import com.infinitio.aivoiceplatform.organization.tenant.entity.Tenant;
+import com.infinitio.aivoiceplatform.organization.tenant.repository.TenantRepository;
 import java.io.IOException;
 import java.util.List;
 
@@ -60,6 +63,10 @@ public class CallRecordingServiceImpl implements CallRecordingService {
     private final TenantAccessService tenantAccessService;
 
     private final UserRepository userRepository;
+
+    private final CallSessionRepository callSessionRepository;
+
+    private final TenantRepository tenantRepository;
 
     /**
      * Creates a recording through the user-facing API.
@@ -396,10 +403,12 @@ public class CallRecordingServiceImpl implements CallRecordingService {
                             NOT_DELETED
                     );
         } else {
+            // validateCallAccess(call) has already authorized this call.
+            // Query recordings by call ID so system-created calls are not
+            // excluded merely because their creator has no tenant.
             recordings =
-                    callRecordingRepository.findByCallIdAccessibleByTenant(
+                    callRecordingRepository.findByCallIdAndIsDeleted(
                             call.getId(),
-                            requireCurrentTenantId(),
                             NOT_DELETED
                     );
         }
@@ -490,11 +499,12 @@ public class CallRecordingServiceImpl implements CallRecordingService {
         );
     }
 
+
     /**
      * Validates access to the Call associated with a recording.
      *
-     * Campaign calls are checked through Campaign -> Agent -> Tenant.
-     * Direct calls are checked through the tenant of the call creator.
+     * Campaign calls use campaign ownership. Other calls use the
+     * tenant stored in CallSession, with creator ownership as fallback.
      *
      * @param call associated call
      */
@@ -510,28 +520,60 @@ public class CallRecordingServiceImpl implements CallRecordingService {
             return;
         }
 
-        if (call.getCampaignContact() != null) {
+        // Preserve existing campaign ownership checks.
+        if (call.getCampaignContact() != null
+                && call.getCampaignContact().getCampaign() != null) {
+
             tenantAccessService.validateCampaignAccess(
                     call.getCampaignContact().getCampaign()
             );
             return;
         }
 
+        // Resolve ownership from the call session.
+        CallSession session = callSessionRepository
+                .findByCallIdAndIsDeleted(
+                        call.getPublicId(),
+                        NOT_DELETED
+                )
+                .orElse(null);
+
+        if (session != null
+                && session.getTenantId() != null
+                && !session.getTenantId().isBlank()) {
+
+            Tenant tenant = tenantRepository
+                    .findByPublicIdAndIsDeleted(
+                            session.getTenantId(),
+                            NOT_DELETED
+                    )
+                    .orElseThrow(() -> new ForbiddenException(
+                            "The tenant for this call cannot be determined."
+                    ));
+
+            tenantAccessService.validateTenantAccess(tenant);
+            return;
+        }
+
+        // Backward-compatible fallback for older calls.
         Long creatorId = call.getCreatedBy();
 
         if (creatorId == null) {
             throw new ForbiddenException(
-                    "The tenant for this direct call cannot be determined."
+                    "The tenant for this call cannot be determined."
             );
         }
 
         User creator = userRepository.findById(creatorId)
                 .orElseThrow(() -> new ForbiddenException(
-                        "The tenant for this direct call cannot be determined."
+                        "The tenant for this call cannot be determined."
                 ));
 
-        tenantAccessService.validateTenantAccess(creator.getTenant());
+        tenantAccessService.validateTenantAccess(
+                creator.getTenant()
+        );
     }
+
 
     private Long requireCurrentUserId() {
 

@@ -2,6 +2,7 @@ package com.infinitio.aivoiceplatform.organization.tenant.service.impl;
 
 import com.infinitio.aivoiceplatform.common.dto.PageResponse;
 import com.infinitio.aivoiceplatform.exception.ConflictException;
+import com.infinitio.aivoiceplatform.exception.ForbiddenException;
 import com.infinitio.aivoiceplatform.exception.ResourceNotFoundException;
 import com.infinitio.aivoiceplatform.master.role.constant.RoleConstants;
 import com.infinitio.aivoiceplatform.master.role.entity.Role;
@@ -9,6 +10,7 @@ import com.infinitio.aivoiceplatform.master.role.validator.RoleValidator;
 import com.infinitio.aivoiceplatform.organization.organization.entity.Organization;
 import com.infinitio.aivoiceplatform.organization.organization.validator.OrganizationValidator;
 import com.infinitio.aivoiceplatform.organization.tenant.constant.TenantMessages;
+import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import com.infinitio.aivoiceplatform.organization.tenant.dto.request.CreateTenantRequest;
 import com.infinitio.aivoiceplatform.organization.tenant.dto.request.UpdateTenantRequest;
 import com.infinitio.aivoiceplatform.organization.tenant.dto.response.TenantResponse;
@@ -27,7 +29,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.infinitio.aivoiceplatform.common.util.GeneratedCodeUtil;
 import java.time.LocalDateTime;
 
 /**
@@ -63,6 +65,8 @@ public class TenantServiceImpl
 
     private final PasswordEncoder passwordEncoder;
 
+    private final TenantAccessService tenantAccessService;
+
 
     // =========================================================
     // CREATE
@@ -73,9 +77,9 @@ public class TenantServiceImpl
             CreateTenantRequest request) {
 
         log.info(
-                "Creating Tenant. Tenant Code : {}",
+                "Creating Tenant Admin for organization. Organization Public ID : {}",
                 request != null
-                        ? request.getTenantCode()
+                        ? request.getOrganizationPublicId()
                         : null
         );
 
@@ -95,6 +99,26 @@ public class TenantServiceImpl
 
         tenant.setOrganization(
                 organization
+        );
+
+        /*
+         * Generate Admin code automatically using
+         * the organization name and organization ID.
+         */
+        String generatedAdminCode =
+                GeneratedCodeUtil.generateAdminCode(
+                        organization.getOrganizationName(),
+                        organization.getId()
+                );
+
+        tenant.setTenantCode(
+                generatedAdminCode
+        );
+
+        log.info(
+                "Generated Admin code : {} for Organization ID : {}",
+                generatedAdminCode,
+                organization.getId()
         );
 
         /*
@@ -532,14 +556,33 @@ public class TenantServiceImpl
                 size
         );
 
-        Page<Tenant> result =
-                tenantRepository.findAll(
-                        TenantSpecification.isNotDeleted(),
-                        PageRequest.of(
-                                page,
-                                size
-                        )
+
+        PageRequest pageable = PageRequest.of(page, size);
+
+        Page<Tenant> result;
+
+        if (tenantAccessService.isSuperAdmin()) {
+            result = tenantRepository.findAll(
+                    TenantSpecification.isNotDeleted(),
+                    pageable
+            );
+        } else {
+            Long organizationId =
+                    tenantAccessService.getCurrentOrganizationId();
+
+            if (organizationId == null) {
+                throw new ForbiddenException(
+                        "Current user's organization is unavailable."
                 );
+            }
+
+            result = tenantRepository.findByOrganization_IdAndIsDeleted(
+                    organizationId,
+                    0,
+                    pageable
+            );
+        }
+
 
         return PageResponse.<TenantResponse>builder()
                 .content(

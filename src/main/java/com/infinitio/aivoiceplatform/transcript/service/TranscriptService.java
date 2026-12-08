@@ -115,4 +115,13 @@ public interface TranscriptService {
     CallTranscriptResponse getCompleteCallTranscript(
             String callPublicId
     );
+
+    /**
+     * Checks whether a call already has valid conversation messages
+     * in the runtime transcript artifact or legacy conversation storage.
+     *
+     * @param callPublicId call public identifier
+     * @return true if at least one valid conversation message exists
+     */
+    boolean hasConversationMessages(String callPublicId);
 }

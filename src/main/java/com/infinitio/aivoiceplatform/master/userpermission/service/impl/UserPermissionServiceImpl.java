@@ -103,6 +103,8 @@ public class UserPermissionServiceImpl implements UserPermissionService {
 
             validatePermissionAllowedForAdmin(permission);
 
+            validatePermissionAssignableToUser(permission);
+
             requestedPermissions.add(permission);
         }
 
@@ -303,5 +305,33 @@ public class UserPermissionServiceImpl implements UserPermissionService {
                 permission.getPermissionName(),
                 moduleName
         );
+    }
+
+    private void validatePermissionAssignableToUser(
+            Permission permission) {
+
+        String code = permission.getPermissionCode()
+                .toUpperCase(java.util.Locale.ROOT);
+
+        String[] restrictedPrefixes = {
+                "ROLE_",
+                "USER_",
+                "PERMISSION_",
+                "MENU_",
+                "ADMIN_MENU_",
+                "TENANT_",
+                "ORGANIZATION_",
+                "SYSTEM_CONFIG_",
+                "AUDIT_"
+        };
+
+        for (String prefix : restrictedPrefixes) {
+            if (code.startsWith(prefix)) {
+                throw new ForbiddenException(
+                        "Administrative permission cannot be assigned " +
+                                "directly to a USER: " + code
+                );
+            }
+        }
     }
 }

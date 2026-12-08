@@ -84,6 +84,17 @@ public class NormalizedCallEventDto {
     private Integer recordingDurationSeconds;
 
     /**
+     * Actual call duration reported by the telephony provider,
+     * in seconds. This is not the recording duration.
+     */
+    private Integer callDurationSeconds;
+
+    /**
+     * Actual call end timestamp reported by the provider.
+     */
+    private Instant endTimestamp;
+
+    /**
      * Raw provider webhook payload.
      *
      * <p>

@@ -3,7 +3,7 @@ package com.infinitio.aivoiceplatform.telephony.websocket.exotel;
 import java.net.URI;
 import java.util.Base64;
 import java.util.Map;
-
+import com.infinitio.aivoiceplatform.stt.service.SttRuntimeService;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -21,6 +21,7 @@ import com.infinitio.aivoiceplatform.voicegateway.dto.request.VoiceGatewayStopRe
 import com.infinitio.aivoiceplatform.voicegateway.service.VoiceGatewayService;
 import com.infinitio.aivoiceplatform.voicegateway.websocket.VoiceGatewayWebSocketSessionRegistry;
 import com.infinitio.aivoiceplatform.voicegateway.service.VoiceGatewayCallResolverService;
+import org.springframework.beans.factory.annotation.Value;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -70,6 +71,8 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
     private final CallRecordingRecoveryService
             callRecordingRecoveryService;
 
+    private final SttRuntimeService sttRuntimeService;
+
     /**
      * WebSocket session attribute containing the application call ID.
      */
@@ -112,6 +115,9 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
      */
     private final VoiceGatewayCallResolverService
             voiceGatewayCallResolverService;
+
+    @Value("${telephony.exotel.audio-codec:}")
+    private String exotelAudioCodec;
 
     /**
      * Handles a newly established WebSocket connection.
@@ -168,6 +174,7 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                     root.path(
                             ExotelWebSocketConstants.FIELD_EVENT
                     ).asText();
+
 
             if (event == null
                     || event.isBlank()) {
@@ -244,10 +251,17 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
 
         } catch (Exception exception) {
 
+            String callId = (String) session.getAttributes()
+                    .get(SESSION_CALL_ID);
+
+            if (callId != null && !callId.isBlank()) {
+                sttRuntimeService.markStreamingFailed(callId);
+            }
+
             log.error(
-                    "Unable to process Exotel WebSocket message. " +
-                            "sessionId={}",
+                    "Unable to process Exotel WebSocket message. sessionId={}, callId={}",
                     session.getId(),
+                    callId,
                     exception
             );
         }
@@ -359,6 +373,18 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                 message.getStart() != null
                         ? message.getStart().getMediaFormat()
                         : null;
+        if (mediaFormat != null) {
+            String encoding = mediaFormat.getEncoding();
+            String sampleRate = String.valueOf(mediaFormat.getSampleRate());
+            String bitRate = String.valueOf(mediaFormat.getBitRate());
+
+            log.info(
+                    "EXOTEL START MEDIA FORMAT: encoding={}, sampleRate={}, bitRate={}",
+                    encoding,
+                    sampleRate,
+                    bitRate
+            );
+        }
 
         if (mediaFormat != null) {
 
@@ -373,9 +399,38 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
             if (mediaFormat.getEncoding() != null
                     && !mediaFormat.getEncoding().isBlank()) {
 
+                String receivedEncoding =
+                        mediaFormat.getEncoding().trim();
+
+                String resolvedCodec = receivedEncoding;
+
+                if ("base64".equalsIgnoreCase(receivedEncoding)) {
+
+                    if (exotelAudioCodec == null
+                            || exotelAudioCodec.isBlank()) {
+
+                        throw new IllegalStateException(
+                                "Exotel reports Base64 transport encoding, "
+                                        + "but the actual audio codec is not configured."
+                        );
+                    }
+
+                    resolvedCodec = exotelAudioCodec.trim();
+                }
+
+
+
                 session.getAttributes().put(
                         SESSION_AUDIO_ENCODING,
-                        mediaFormat.getEncoding()
+                        resolvedCodec
+                );
+
+                log.info(
+                        "Exotel audio codec resolved. sessionId={}, "
+                                + "transportEncoding={}, audioCodec={}",
+                        session.getId(),
+                        receivedEncoding,
+                        resolvedCodec
                 );
             }
 
@@ -393,10 +448,37 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
             }
         }
 
+        if (mediaFormat == null) {
+
+            log.warn(
+                    "Exotel START event did not contain media format. "
+                            + "sessionId={}, callId={}, streamSid={}",
+                    session.getId(),
+                    callId,
+                    streamSid
+            );
+
+        } else {
+
+            log.info(
+                    "Exotel START audio format. "
+                            + "sessionId={}, callId={}, streamSid={}, "
+                            + "encoding={}, sampleRate={}, bitRate={}",
+                    session.getId(),
+                    callId,
+                    streamSid,
+                    mediaFormat.getEncoding(),
+                    mediaFormat.getSampleRate(),
+                    mediaFormat.getBitRate()
+            );
+        }
+
         session.getAttributes().put(
                 SESSION_CHANNELS,
                 ExotelWebSocketConstants.DEFAULT_CHANNELS
         );
+
+
 
         /*
          * Register the provider WebSocket before starting the
@@ -482,6 +564,8 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                         SESSION_AUDIO_ENCODING
                 )
         );
+
+
     }
 
     /**
@@ -601,6 +685,23 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
+        String encoding = getStringAttribute(
+                session,
+                SESSION_AUDIO_ENCODING
+        );
+
+        if (encoding == null || encoding.isBlank()) {
+
+            log.warn(
+                    "Dropping Exotel media because audio codec "
+                            + "was not initialized. sessionId={}, callId={}",
+                    session.getId(),
+                    callId
+            );
+
+            return;
+        }
+
         Long sequenceNumber =
                 getLongValue(
                         root,
@@ -625,11 +726,11 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                         SESSION_SAMPLE_RATE
                 );
 
-        String encoding =
-                getStringAttribute(
-                        session,
-                        SESSION_AUDIO_ENCODING
-                );
+//        String encoding =
+//                getStringAttribute(
+//                        session,
+//                        SESSION_AUDIO_ENCODING
+//                );
 
         Integer channels =
                 getIntegerAttribute(
@@ -921,13 +1022,15 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                         ExotelWebSocketConstants.FIELD_NAME
                 ).asText();
 
-        log.debug(
+        log.info(
                 "Exotel mark received. " +
-                        "sessionId={}, callId={}, streamSid={}, name={}",
+                        "sessionId={}, callId={}, streamSid={}, " +
+                        "name={}, receivedAt={}",
                 session.getId(),
                 getCallId(session),
                 getStreamSid(session),
-                name
+                name,
+                java.time.Instant.now()
         );
     }
 
@@ -979,6 +1082,50 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                 streamSid,
                 status
         );
+
+        /*
+         * Always clean up runtime resources when the provider WebSocket
+         * closes. This is safe if the normal STOP event already ran.
+         */
+        if (callId != null
+                && !callId.isBlank()
+                && streamSid != null
+                && !streamSid.isBlank()) {
+
+            try {
+                voiceGatewayService.stopStream(
+                        VoiceGatewayStopRequestDto.builder()
+                                .callId(callId)
+                                .providerCallId(callSid)
+                                .streamId(streamSid)
+                                .reason(
+                                        status != null
+                                                ? "WEBSOCKET_CLOSED_" + status.getCode()
+                                                : "WEBSOCKET_CLOSED"
+                                )
+                                .build()
+                );
+
+                log.info(
+                        "Voice runtime cleanup completed after WebSocket closure. "
+                                + "callId={}, callSid={}, streamSid={}, status={}",
+                        callId,
+                        callSid,
+                        streamSid,
+                        status
+                );
+
+            } catch (Exception exception) {
+                log.error(
+                        "Voice runtime cleanup failed after WebSocket closure. "
+                                + "callId={}, callSid={}, streamSid={}",
+                        callId,
+                        callSid,
+                        streamSid,
+                        exception
+                );
+            }
+        }
 
         /*
          * The normal Exotel STOP event should already have stopped
@@ -1093,6 +1240,14 @@ public class ExotelWebSocketHandler extends TextWebSocketHandler {
                 getCallSid(session),
                 getStreamSid(session),
                 exception
+        );
+
+        log.warn(
+                "Exotel transport failed; checking active STT session. " +
+                        "callId={}, callSid={}, streamSid={}",
+                getCallId(session),
+                getCallSid(session),
+                getStreamSid(session)
         );
     }
 

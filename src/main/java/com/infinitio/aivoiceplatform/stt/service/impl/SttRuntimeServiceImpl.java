@@ -3,9 +3,18 @@ package com.infinitio.aivoiceplatform.stt.service.impl;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
+import com.infinitio.aivoiceplatform.aiprovider.service.AiProviderRuntimeResolver;
+import com.infinitio.aivoiceplatform.aiprovider.dto.runtime.ResolvedAiProvider;
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityMetricsService;
+import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
-
+import java.util.Set;
 import com.infinitio.aivoiceplatform.exception.BadRequestException;
 import com.infinitio.aivoiceplatform.runtimepersistence.RuntimePersistenceService;
 import com.infinitio.aivoiceplatform.stt.config.SttProperties;
@@ -20,7 +29,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityCallRecorder;
 /**
  * Implements runtime speech-to-text business operations.
  *
@@ -52,9 +61,107 @@ public class SttRuntimeServiceImpl
         implements SttRuntimeService {
 
     /**
+     * Stores the original configuration required to recreate
+     * a failed realtime STT session.
+     */
+    private static class StreamingSessionConfig {
+
+        private final String language;
+
+        private final Integer sampleRate;
+
+        private final String audioEncoding;
+
+        private final SttStreamingListener listener;
+
+        private StreamingSessionConfig(
+                String language,
+                Integer sampleRate,
+                String audioEncoding,
+                SttStreamingListener listener) {
+
+            this.language = language;
+            this.sampleRate = sampleRate;
+            this.audioEncoding = audioEncoding;
+            this.listener = listener;
+        }
+
+        public String getLanguage() {
+            return language;
+        }
+
+        public Integer getSampleRate() {
+            return sampleRate;
+        }
+
+        public String getAudioEncoding() {
+            return audioEncoding;
+        }
+
+        public SttStreamingListener getListener() {
+            return listener;
+        }
+    }
+
+    /**
+     * Original configuration for each active call.
+     * Required when recreating a failed STT session.
+     */
+    private final Map<String, StreamingSessionConfig>
+            streamingConfigs = new ConcurrentHashMap<>();
+
+    /**
+     * Tracks reconnect attempts for each call.
+     */
+    private final Map<String, AtomicInteger>
+            reconnectAttempts = new ConcurrentHashMap<>();
+
+    /**
+     * Prevents multiple simultaneous reconnect operations
+     * for the same call.
+     */
+    private final Map<String, AtomicBoolean>
+            reconnectingCalls = new ConcurrentHashMap<>();
+
+    /**
+     * Tracks scheduled reconnect operations.
+     */
+    private final Map<String, ScheduledFuture<?>>
+            reconnectTasks = new ConcurrentHashMap<>();
+
+    private final VoiceQualityCallRecorder voiceQualityCallRecorder;
+
+    /**
+     * Dedicated scheduler for STT reconnection.
+     */
+    private final ScheduledExecutorService
+            sttReconnectScheduler =
+            Executors.newScheduledThreadPool(2);
+
+    /**
+     * Maximum automatic reconnect attempts.
+     */
+    private static final int MAX_STT_RECONNECT_ATTEMPTS = 3;
+
+    /**
+     * Reconnect delays: 1 second, 2 seconds, 4 seconds.
+     */
+    private static final long[] STT_RECONNECT_DELAYS_MS = {
+            1000L,
+            2000L,
+            4000L
+    };
+
+    /**
      * Configured runtime STT provider.
      */
-    private final SttProvider sttProvider;
+    private final AiProviderRuntimeResolver aiProviderRuntimeResolver;
+
+    private final VoiceQualityMetricsService
+            voiceQualityMetricsService;
+
+    private final Map<String, SttProvider> streamingProviders =
+            new ConcurrentHashMap<>();
 
     /**
      * Runtime STT configuration.
@@ -93,6 +200,24 @@ public class SttRuntimeServiceImpl
             pendingAudio =
             new ConcurrentHashMap<>();
 
+
+    /**
+     * Call IDs whose realtime STT provider connection has failed.
+     *
+     * Audio must not be buffered indefinitely after a provider failure.
+     */
+    private final Set<String> failedStreamingCalls =
+            ConcurrentHashMap.newKeySet();
+
+    private final Map<String, Long> speechStartNanos =
+            new ConcurrentHashMap<>();
+
+    private final Map<String, Long> speechEndNanos =
+            new ConcurrentHashMap<>();
+
+    private final Set<String> firstPartialRecorded =
+            ConcurrentHashMap.newKeySet();
+
     /**
      * Maximum number of audio packets retained while STT
      * initialization is in progress.
@@ -103,7 +228,7 @@ public class SttRuntimeServiceImpl
      * unbounded memory growth.
      * </p>
      */
-    private static final int MAX_PENDING_AUDIO_PACKETS = 100;
+    private static final int MAX_PENDING_AUDIO_PACKETS = 50;
 
     /**
      * Performs synchronous speech-to-text transcription.
@@ -118,16 +243,30 @@ public class SttRuntimeServiceImpl
         validateRequest(request);
         validateLanguage(request.getLanguage());
         validateAudioSize(request.getAudio());
-        validateProvider();
+
+        ResolvedAiProvider<SttProvider> resolved =
+                aiProviderRuntimeResolver.resolveStt(
+                        request.getCallId()
+                );
+
+        SttProvider selectedProvider =
+                resolved.getProvider();
+
+        request.setProvider(
+                resolved.getProviderCode()
+        );
+
+        request.setModel(
+                resolved.getModelCode()
+        );
 
         log.info(
-                "Starting STT transcription. callId={}, provider={}, " +
-                        "language={}, audioSizeBytes={}, finalTranscript={}",
+                "Starting STT transcription. callId={}, provider={}, model={}, language={}, audioSizeBytes={}",
                 request.getCallId(),
-                sttProvider.getProviderCode(),
+                resolved.getProviderCode(),
+                resolved.getModelCode(),
                 request.getLanguage(),
-                request.getAudio().length,
-                request.isFinalTranscript()
+                request.getAudio().length
         );
 
         long startTime = System.currentTimeMillis();
@@ -135,19 +274,26 @@ public class SttRuntimeServiceImpl
         try {
 
             SttTranscriptionResponse response =
-                    sttProvider.transcribe(request);
+                    selectedProvider.transcribe(request);
 
             long latencyMs =
                     System.currentTimeMillis() - startTime;
 
-            if (response == null) {
 
-                log.error(
-                        "STT provider returned an empty response. " +
-                                "callId={}, provider={}",
-                        request.getCallId(),
-                        sttProvider.getProviderCode()
-                );
+
+            voiceQualityMetricsService.recordLatency(
+                    "stt_batch",
+                    resolved.getProviderCode(),
+                    latencyMs
+            );
+
+            voiceQualityCallRecorder.recordSttLatency(
+                    request.getCallId(),
+                    resolved.getProviderCode(),
+                    latencyMs
+            );
+
+            if (response == null) {
 
                 throw new IllegalStateException(
                         SttMessages.TRANSCRIPTION_FAILED
@@ -166,10 +312,10 @@ public class SttRuntimeServiceImpl
             );
 
             log.info(
-                    "STT transcription completed. callId={}, " +
-                            "provider={}, latencyMs={}",
+                    "STT transcription completed. callId={}, provider={}, model={}, latencyMs={}",
                     response.getCallId(),
                     response.getProvider(),
+                    request.getModel(),
                     response.getLatencyMs()
             );
 
@@ -184,8 +330,17 @@ public class SttRuntimeServiceImpl
             log.error(
                     "STT transcription failed. callId={}, provider={}",
                     request.getCallId(),
-                    sttProvider.getProviderCode(),
+                    resolved.getProviderCode(),
                     exception
+            );
+
+            voiceQualityMetricsService.recordProviderError(
+                    "stt_batch",
+                    resolved.getProviderCode()
+            );
+
+            voiceQualityCallRecorder.recordError(
+                    request.getCallId()
             );
 
             throw new IllegalStateException(
@@ -238,17 +393,52 @@ public class SttRuntimeServiceImpl
         );
 
         validateLanguage(language);
-        validateProvider();
 
         stopStreaming(callId);
 
+        ResolvedAiProvider<SttProvider> resolved =
+                aiProviderRuntimeResolver.resolveStreamingStt(
+                        callId
+                );
+
+        SttProvider selectedProvider =
+                resolved.getProvider();
+
+        streamingProviders.put(
+                callId,
+                selectedProvider
+        );
+
+// Save the actual provider selected for this streaming call.
+        voiceQualityCallRecorder.recordSttProvider(
+                callId,
+                selectedProvider.getProviderCode()
+        );
+
         pendingAudio.remove(callId);
+        failedStreamingCalls.remove(callId);
+
+        reconnectAttempts.remove(callId);
+        reconnectingCalls.remove(callId);
+
+        StreamingSessionConfig sessionConfig =
+                new StreamingSessionConfig(
+                        language,
+                        sampleRate,
+                        audioEncoding,
+                        listener
+                );
+
+        streamingConfigs.put(
+                callId,
+                sessionConfig
+        );
 
         log.info(
                 "Starting realtime STT session. callId={}, provider={}, " +
                         "language={}, sampleRate={}, encoding={}",
                 callId,
-                sttProvider.getProviderCode(),
+                selectedProvider.getProviderCode(),
                 language,
                 sampleRate,
                 audioEncoding
@@ -260,13 +450,177 @@ public class SttRuntimeServiceImpl
              * The provider implementation creates the session object
              * and starts its WebSocket connection.
              */
+            SttStreamingListener guardedListener =
+                    new SttStreamingListener() {
+
+                        @Override
+                        public void onPartialTranscript(
+                                String failedCallId,
+                                String transcript) {
+
+                            if (failedStreamingCalls.contains(failedCallId)) {
+                                return;
+                            }
+
+                            if (transcript != null && !transcript.isBlank()) {
+
+                                Long speechStart =
+                                        speechStartNanos.get(failedCallId);
+
+
+                                if (speechStart != null
+                                        && firstPartialRecorded.add(failedCallId)) {
+
+                                    long latencyMs =
+                                            TimeUnit.NANOSECONDS.toMillis(
+                                                    System.nanoTime() - speechStart
+                                            );
+
+                                    // Existing Prometheus metric.
+                                    voiceQualityMetricsService.recordLatency(
+                                            "stt_first_partial",
+                                            selectedProvider.getProviderCode(),
+                                            latencyMs
+                                    );
+
+                                    // Save streaming STT latency for this speech segment.
+                                    voiceQualityCallRecorder.recordSttLatency(
+                                            failedCallId,
+                                            selectedProvider.getProviderCode(),
+                                            latencyMs
+                                    );
+
+                                    // Save first transcript latency for the entire call.
+                                    voiceQualityCallRecorder.recordFirstTranscriptLatency(
+                                            failedCallId,
+                                            latencyMs
+                                    );
+
+                                    log.info(
+                                            "Voice quality STT latency recorded. callId={}, provider={}, latencyMs={}",
+                                            failedCallId,
+                                            selectedProvider.getProviderCode(),
+                                            latencyMs
+                                    );
+                                }
+
+                            }
+
+                            listener.onPartialTranscript(
+                                    failedCallId,
+                                    transcript
+                            );
+                        }
+
+                        @Override
+                        public void onFinalTranscript(
+                                SttTranscriptionResponse response) {
+
+                            if (response != null
+                                    && !failedStreamingCalls.contains(
+                                    response.getCallId())) {
+
+                                Long speechEnd =
+                                        speechEndNanos.remove(response.getCallId());
+
+                                if (speechEnd != null) {
+
+                                    long finalizationLatencyMs =
+                                            TimeUnit.NANOSECONDS.toMillis(
+                                                    System.nanoTime() - speechEnd
+                                            );
+
+                                    voiceQualityMetricsService.recordLatency(
+                                            "stt_finalization",
+                                            selectedProvider.getProviderCode(),
+                                            finalizationLatencyMs
+                                    );
+                                }
+
+                                speechStartNanos.remove(response.getCallId());
+
+                                firstPartialRecorded.remove(response.getCallId());
+
+                                listener.onFinalTranscript(response);
+                            }
+                        }
+
+                        @Override
+                        public void onSpeechStart(String failedCallId) {
+
+                            if (!failedStreamingCalls.contains(failedCallId)) {
+
+                                speechStartNanos.put(
+                                        failedCallId,
+                                        System.nanoTime()
+                                );
+
+                                speechEndNanos.remove(failedCallId);
+
+                                firstPartialRecorded.remove(failedCallId);
+
+                                listener.onSpeechStart(failedCallId);
+                            }
+                        }
+
+                        @Override
+                        public void onSpeechEnd(String failedCallId) {
+
+                            if (!failedStreamingCalls.contains(failedCallId)) {
+
+                                speechEndNanos.put(
+                                        failedCallId,
+                                        System.nanoTime()
+                                );
+
+                                listener.onSpeechEnd(failedCallId);
+                            }
+                        }
+
+                        @Override
+                        public void onError(
+                                String failedCallId,
+                                Throwable exception) {
+
+                            voiceQualityMetricsService.recordProviderError(
+                                    "stt_stream",
+                                    selectedProvider.getProviderCode()
+                            );
+
+                            voiceQualityCallRecorder.recordError(
+                                    failedCallId
+                            );
+
+                            failedStreamingCalls.add(failedCallId);
+
+                            pendingAudio.remove(failedCallId);
+
+                            streamingSessions.remove(failedCallId);
+
+                            streamingProviders.remove(failedCallId);
+
+                            log.error(
+                                    "Realtime STT failed; session removed and " +
+                                            "pending audio discarded. callId={}",
+                                    failedCallId,
+                                    exception
+                            );
+
+                            listener.onError(
+                                    failedCallId,
+                                    exception
+                            );
+                        }
+                    };
+
             SttStreamingSession session =
-                    sttProvider.openStreamingSession(
+                    selectedProvider.openStreamingSession(
                             callId,
+                            resolved.getModelCode(),
                             language,
                             sampleRate,
                             audioEncoding,
-                            listener
+                            guardedListener
                     );
 
             if (session == null) {
@@ -308,7 +662,7 @@ public class SttRuntimeServiceImpl
                     "Realtime STT application session registered. " +
                             "callId={}, provider={}, providerSocketOpen={}",
                     callId,
-                    sttProvider.getProviderCode(),
+                    selectedProvider.getProviderCode(),
                     session.isOpen()
             );
 
@@ -332,14 +686,21 @@ public class SttRuntimeServiceImpl
 
         } catch (Exception exception) {
 
+            // Mark the call as failed so incoming Exotel packets are dropped.
+            failedStreamingCalls.add(callId);
+
             pendingAudio.remove(callId);
             streamingSessions.remove(callId);
 
+            streamingProviders.remove(callId);
+            streamingConfigs.remove(callId);
+
             log.error(
                     "Unable to start realtime STT session. " +
+                            "Call marked as failed; incoming audio will be dropped. " +
                             "callId={}, provider={}",
                     callId,
-                    sttProvider.getProviderCode(),
+                    selectedProvider.getProviderCode(),
                     exception
             );
 
@@ -348,6 +709,25 @@ public class SttRuntimeServiceImpl
                     exception
             );
         }
+    }
+
+    @Override
+    public void markStreamingFailed(String callId) {
+
+        if (callId == null || callId.isBlank()) {
+            return;
+        }
+
+        failedStreamingCalls.add(callId);
+        pendingAudio.remove(callId);
+        streamingSessions.remove(callId);
+        streamingProviders.remove(callId);
+        streamingConfigs.remove(callId);
+
+        log.warn(
+                "Realtime STT marked as failed. Pending audio cleared. callId={}",
+                callId
+        );
     }
 
     /**
@@ -370,6 +750,189 @@ public class SttRuntimeServiceImpl
      * @param callId application call identifier
      * @param audio audio chunk
      */
+//    @Override
+//    public void streamAudio(
+//            String callId,
+//            byte[] audio) {
+//
+//        validateCallId(callId);
+//
+//        if (audio == null
+//                || audio.length == 0) {
+//
+//            return;
+//        }
+//
+//        validateAudioSize(audio);
+//
+////        if (failedStreamingCalls.contains(callId)) {
+////
+////            log.warn(
+////                    "Dropping Exotel audio because realtime STT has failed. " +
+////                            "callId={}, audioSizeBytes={}",
+////                    callId,
+////                    audio.length
+////            );
+////
+////            return;
+////        }
+////
+////        SttStreamingSession session =
+////                streamingSessions.get(callId);
+//
+//        /*
+//         * This should no longer be the normal startup failure path.
+//         * It can still occur if MEDIA arrives before startStreaming()
+//         * creates the application session.
+//         */
+////
+//
+//        if (failedStreamingCalls.contains(callId)) {
+//
+//            log.warn(
+//                    "Dropping Exotel audio because realtime STT has failed. " +
+//                            "callId={}, audioSizeBytes={}",
+//                    callId,
+//                    audio.length
+//            );
+//
+//            return;
+//        }
+//
+//        SttStreamingSession session =
+//                streamingSessions.get(callId);
+//
+//        if (session == null) {
+//
+//            log.debug(
+//                    "STT session is not registered yet; buffering startup audio. " +
+//                            "callId={}, audioSizeBytes={}",
+//                    callId,
+//                    audio.length
+//            );
+//
+//            bufferPendingAudio(callId, audio);
+//            return;
+//        }
+//
+//        if (!session.isOpen()) {
+//
+//            log.debug(
+//                    "STT provider is not ready yet. " +
+//                            "callId={}, audioSizeBytes={}",
+//                    callId,
+//                    audio.length
+//            );
+//
+//            bufferPendingAudio(callId, audio);
+//            return;
+//        }
+//
+//        try {
+//
+//            session.sendAudio(audio);
+//
+//            log.debug(
+//                    "Audio forwarded to STT successfully. " +
+//                            "callId={}, audioSizeBytes={}",
+//                    callId,
+//                    audio.length
+//            );
+//
+//        } catch (Exception exception) {
+//
+//            log.error(
+//                    "Unable to forward audio to STT provider. " +
+//                            "callId={}, audioSizeBytes={}",
+//                    callId,
+//                    audio.length,
+//                    exception
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.STREAMING_AUDIO_FAILED,
+//                    exception
+//            );
+//        }
+//
+//
+//        /*
+//         * Provider WebSocket is still connecting.
+//         */
+//
+////        boolean sessionOpen =
+////                session.isOpen();
+////
+////        log.debug(
+////                "STT session state before audio forwarding. " +
+////                        "callId={}, sessionOpen={}, audioSizeBytes={}",
+////                callId,
+////                sessionOpen,
+////                audio.length
+////        );
+////
+////        if (!session.isOpen()) {
+////
+////            log.debug(
+////                    "STT provider WebSocket is not ready. " +
+////                            "Buffering Exotel audio. callId={}, " +
+////                            "audioSizeBytes={}",
+////                    callId,
+////                    audio.length
+////            );
+////
+////            bufferPendingAudio(
+////                    callId,
+////                    audio
+////            );
+////
+////            return;
+////        }
+//
+////        boolean sessionOpen = session.isOpen();
+////
+////        log.info(
+////                "STT audio forwarding state. callId={}, " +
+////                        "sessionOpen={}, audioSizeBytes={}",
+////                callId,
+////                sessionOpen,
+////                audio.length
+////        );
+////
+////        if (!sessionOpen) {
+////            log.warn(
+////                    "STT session is not open; audio cannot be forwarded. " +
+////                            "callId={}, audioSizeBytes={}",
+////                    callId,
+////                    audio.length
+////            );
+////
+////            bufferPendingAudio(callId, audio);
+////            return;
+////        }
+//
+//        try {
+//
+//            session.sendAudio(audio);
+//
+//        } catch (Exception exception) {
+//
+//            log.error(
+//                    "Unable to forward audio to STT provider. " +
+//                            "callId={}, audioSizeBytes={}",
+//                    callId,
+//                    audio.length,
+//                    exception
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.STREAMING_AUDIO_FAILED,
+//                    exception
+//            );
+//        }
+//    }
+
+
     @Override
     public void streamAudio(
             String callId,
@@ -377,76 +940,50 @@ public class SttRuntimeServiceImpl
 
         validateCallId(callId);
 
-        if (audio == null
-                || audio.length == 0) {
-
+        if (audio == null || audio.length == 0) {
             return;
         }
 
         validateAudioSize(audio);
 
-        SttStreamingSession session =
-                streamingSessions.get(callId);
-
-        /*
-         * This should no longer be the normal startup failure path.
-         * It can still occur if MEDIA arrives before startStreaming()
-         * creates the application session.
-         */
-        if (session == null) {
-
-            log.debug(
-                    "STT application session not registered yet. " +
-                            "Buffering Exotel audio. callId={}, " +
-                            "audioSizeBytes={}",
+        if (failedStreamingCalls.contains(callId)) {
+            log.warn(
+                    "Dropping Exotel audio because realtime STT has failed. " +
+                            "callId={}, audioSizeBytes={}",
                     callId,
                     audio.length
             );
-
-            bufferPendingAudio(
-                    callId,
-                    audio
-            );
-
             return;
         }
 
-        /*
-         * Provider WebSocket is still connecting.
-         */
+        SttStreamingSession session =
+                streamingSessions.get(callId);
 
-        boolean sessionOpen =
-                session.isOpen();
-
-        log.debug(
-                "STT session state before audio forwarding. " +
-                        "callId={}, sessionOpen={}, audioSizeBytes={}",
-                callId,
-                sessionOpen,
-                audio.length
-        );
-
-        if (!session.isOpen()) {
+        if (session == null || !session.isOpen()) {
 
             log.debug(
-                    "STT provider WebSocket is not ready. " +
-                            "Buffering Exotel audio. callId={}, " +
+                    "STT session is unavailable or not ready. " +
+                            "Buffering audio. callId={}, sessionExists={}, " +
                             "audioSizeBytes={}",
                     callId,
+                    session != null,
                     audio.length
             );
 
-            bufferPendingAudio(
-                    callId,
-                    audio
-            );
-
+            bufferPendingAudio(callId, audio);
             return;
         }
 
         try {
-
+            // Send each Exotel media packet exactly once.
             session.sendAudio(audio);
+
+            log.debug(
+                    "Audio forwarded to STT successfully. " +
+                            "callId={}, audioSizeBytes={}",
+                    callId,
+                    audio.length
+            );
 
         } catch (Exception exception) {
 
@@ -464,6 +1001,7 @@ public class SttRuntimeServiceImpl
             );
         }
     }
+
 
     /**
      * Buffers one audio packet received before the realtime STT
@@ -581,6 +1119,14 @@ public class SttRuntimeServiceImpl
 
                     return;
                 }
+
+                log.debug(
+                        "Pending STT audio forwarded successfully. " +
+                                "callId={}, packetCount={}, audioSizeBytes={}",
+                        callId,
+                        packetCount,
+                        audio.length
+                );
             }
         }
 
@@ -645,6 +1191,14 @@ public class SttRuntimeServiceImpl
         }
 
         pendingAudio.remove(callId);
+
+        speechStartNanos.remove(callId);
+        speechEndNanos.remove(callId);
+        firstPartialRecorded.remove(callId);
+
+        streamingConfigs.remove(callId);
+
+        streamingProviders.remove(callId);
 
         SttStreamingSession session =
                 streamingSessions.remove(callId);
@@ -911,80 +1465,80 @@ public class SttRuntimeServiceImpl
      * through external runtime configuration.
      * </p>
      */
-    private void validateProvider() {
-
-        if (sttProvider == null) {
-
-            log.error(
-                    "STT runtime provider is not configured."
-            );
-
-            throw new IllegalStateException(
-                    SttMessages.PROVIDER_NOT_CONFIGURED
-            );
-        }
-
-        String configuredProvider =
-                sttProperties.getProvider();
-
-        if (configuredProvider == null
-                || configuredProvider.isBlank()) {
-
-            log.error(
-                    "STT provider configuration is missing."
-            );
-
-            throw new IllegalStateException(
-                    SttMessages.PROVIDER_NOT_CONFIGURED
-            );
-        }
-
-        String runtimeProvider =
-                sttProvider.getProviderCode();
-
-        if (runtimeProvider == null
-                || runtimeProvider.isBlank()) {
-
-            log.error(
-                    "STT provider returned an empty provider code."
-            );
-
-            throw new IllegalStateException(
-                    SttMessages.PROVIDER_NOT_CONFIGURED
-            );
-        }
-
-        if (!configuredProvider.trim()
-                .equalsIgnoreCase(
-                        runtimeProvider.trim()
-                )) {
-
-            log.error(
-                    "Configured STT provider does not match " +
-                            "runtime provider. configuredProvider={}, " +
-                            "runtimeProvider={}",
-                    configuredProvider,
-                    runtimeProvider
-            );
-
-            throw new IllegalStateException(
-                    SttMessages.PROVIDER_NOT_CONFIGURED
-            );
-        }
-
-        if (!sttProvider.isAvailable()) {
-
-            log.error(
-                    "Configured STT provider is unavailable. " +
-                            "provider={}",
-                    runtimeProvider
-            );
-
-            throw new IllegalStateException(
-                    SttMessages.PROVIDER_UNAVAILABLE
-            );
-        }
-    }
+//    private void validateProvider() {
+//
+//        if (sttProvider == null) {
+//
+//            log.error(
+//                    "STT runtime provider is not configured."
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.PROVIDER_NOT_CONFIGURED
+//            );
+//        }
+//
+//        String configuredProvider =
+//                sttProperties.getProvider();
+//
+//        if (configuredProvider == null
+//                || configuredProvider.isBlank()) {
+//
+//            log.error(
+//                    "STT provider configuration is missing."
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.PROVIDER_NOT_CONFIGURED
+//            );
+//        }
+//
+//        String runtimeProvider =
+//                selectedProvider.getProviderCode();
+//
+//        if (runtimeProvider == null
+//                || runtimeProvider.isBlank()) {
+//
+//            log.error(
+//                    "STT provider returned an empty provider code."
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.PROVIDER_NOT_CONFIGURED
+//            );
+//        }
+//
+//        if (!configuredProvider.trim()
+//                .equalsIgnoreCase(
+//                        runtimeProvider.trim()
+//                )) {
+//
+//            log.error(
+//                    "Configured STT provider does not match " +
+//                            "runtime provider. configuredProvider={}, " +
+//                            "runtimeProvider={}",
+//                    configuredProvider,
+//                    runtimeProvider
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.PROVIDER_NOT_CONFIGURED
+//            );
+//        }
+//
+//        if (!sttProvider.isAvailable()) {
+//
+//            log.error(
+//                    "Configured STT provider is unavailable. " +
+//                            "provider={}",
+//                    runtimeProvider
+//            );
+//
+//            throw new IllegalStateException(
+//                    SttMessages.PROVIDER_UNAVAILABLE
+//            );
+//        }
+//    }
 
     /**
      * Enriches a provider response with runtime information.
@@ -1025,7 +1579,7 @@ public class SttRuntimeServiceImpl
                 || response.getProvider().isBlank()) {
 
             response.setProvider(
-                    sttProvider.getProviderCode()
+                    request.getProvider()
             );
         }
     }
@@ -1057,6 +1611,30 @@ public class SttRuntimeServiceImpl
                     callId,
                     exception
             );
+        }
+    }
+
+    @PreDestroy
+    public void shutdownSttReconnectScheduler() {
+
+        log.info("Shutting down STT reconnect scheduler.");
+
+        sttReconnectScheduler.shutdown();
+
+        try {
+
+            if (!sttReconnectScheduler.awaitTermination(
+                    5,
+                    TimeUnit.SECONDS)) {
+
+                sttReconnectScheduler.shutdownNow();
+            }
+
+        } catch (InterruptedException exception) {
+
+            sttReconnectScheduler.shutdownNow();
+
+            Thread.currentThread().interrupt();
         }
     }
 }

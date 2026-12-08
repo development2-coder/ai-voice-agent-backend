@@ -257,14 +257,16 @@ public class ConversationInputServiceImpl
                 request
         );
 
+
         log.info(
-                "Processing caller transcript. callId={}, language={}, " +
-                        "finalTranscript={}, transcriptLength={}",
+                "Caller transcript input received by ConversationInputService. " +
+                        "callId={}, language={}, finalTranscript={}, transcript={}",
                 request.getCallId(),
                 request.getLanguage(),
                 request.isFinalTranscript(),
-                request.getTranscript().length()
+                request.getTranscript()
         );
+
 
         CallSessionResponseDto session =
                 getRequiredSession(
@@ -327,10 +329,14 @@ public class ConversationInputServiceImpl
                 || executionPublicId.isBlank()) {
 
             log.error(
-                    "Active Flow Execution is missing after startup wait. " +
-                            "callId={}, sessionPublicId={}",
+                    "Cannot process caller transcript because the Flow Execution "
+                            + "was not created successfully. "
+                            + "callId={}, sessionPublicId={}, language={}, "
+                            + "transcriptLength={}",
                     request.getCallId(),
-                    session.getCallId()
+                    session.getCallId(),
+                    request.getLanguage(),
+                    request.getTranscript().length()
             );
 
             throw new IllegalStateException(
@@ -467,7 +473,8 @@ public class ConversationInputServiceImpl
                             );
 
             requestProviderHangup(
-                    request.getCallId()
+                    request.getCallId(),
+                    "FLOW_COMPLETED"
             );
 
             return endResponse;
@@ -479,6 +486,26 @@ public class ConversationInputServiceImpl
                 request.getCallId(),
                 endConversation
         );
+
+        log.info(
+                "Continuing Flow from caller transcript. " +
+                        "callId={}, executionPublicId={}, transcriptLength={}",
+                request.getCallId(),
+                executionPublicId,
+                request.getTranscript().length()
+        );
+
+
+        log.info(
+                "Sending caller transcript to Flow Engine. " +
+                        "callId={}, executionPublicId={}, language={}, " +
+                        "transcriptLength={}",
+                request.getCallId(),
+                executionPublicId,
+                request.getLanguage(),
+                request.getTranscript().length()
+        );
+
 
         /*
          * Normal conversation path.
@@ -500,6 +527,25 @@ public class ConversationInputServiceImpl
                                 )
                                 .build()
                 );
+
+        log.info(
+                "USER_INPUT continuation result. callId={}, executionPublicId={}, " +
+                        "nodeKey={}, nodeType={}, status={}, waitingForInput={}, " +
+                        "outputTextPresent={}, outputTextLength={}",
+                request.getCallId(),
+                execution == null ? null : execution.getExecutionPublicId(),
+                execution == null ? null : execution.getCurrentNodeKey(),
+                execution == null ? null : execution.getCurrentNodeType(),
+                execution == null ? null : execution.getStatus(),
+                execution != null && execution.isWaitingForInput(),
+                execution != null
+                        && execution.getOutputText() != null
+                        && !execution.getOutputText().isBlank(),
+                execution == null || execution.getOutputText() == null
+                        ? 0
+                        : execution.getOutputText().length()
+        );
+
 
         if (execution == null) {
 
@@ -576,7 +622,8 @@ public class ConversationInputServiceImpl
                             );
 
             requestProviderHangup(
-                    request.getCallId()
+                    request.getCallId(),
+                    "CUSTOMER_CLOSING"
             );
 
             return endResponse;
@@ -648,6 +695,8 @@ public class ConversationInputServiceImpl
                         session.getLanguage()
                 )
         );
+
+
 
         FlowExecutionResult execution =
                 flowExecutionService.continueExecution(
@@ -786,49 +835,24 @@ public class ConversationInputServiceImpl
      * @param transcript final customer transcript
      * @return true when the customer requested the conversation to end
      */
-    private boolean isConversationEndRequested(
-            String transcript) {
 
-        if (transcript == null
-                || transcript.isBlank()) {
+    private boolean isConversationEndRequested(String transcript) {
 
+        if (transcript == null || transcript.isBlank()) {
             return false;
         }
 
-        String normalized =
-                transcript
-                        .trim()
-                        .toLowerCase(
-                                java.util.Locale.ROOT
-                        )
-                        .replaceAll(
-                                "[^\\p{L}\\p{N}\\s]",
-                                " "
-                        )
-                        .replaceAll(
-                                "\\s+",
-                                " "
-                        )
-                        .trim();
+        String normalized = transcript
+                .trim()
+                .toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
 
+        // Only explicit closing phrases should terminate the call.
         return normalized.equals("bye")
                 || normalized.equals("goodbye")
                 || normalized.equals("good bye")
-
-                || normalized.equals("thanks")
-                || normalized.equals("thank you")
-                || normalized.equals("thankyou")
-                || normalized.equals("thanks a lot")
-                || normalized.equals("thank you very much")
-                || normalized.equals("thank you so much")
-
-                || normalized.equals("ok")
-                || normalized.equals("okay")
-
-                || normalized.equals("ok thanks")
-                || normalized.equals("okay thanks")
-                || normalized.equals("ok thank you")
-                || normalized.equals("okay thank you")
 
                 || normalized.equals("thanks bye")
                 || normalized.equals("thank you bye")
@@ -838,22 +862,11 @@ public class ConversationInputServiceImpl
 
                 || normalized.contains("goodbye")
                 || normalized.contains("good bye")
-                || normalized.contains("thank you goodbye")
-                || normalized.contains("thanks goodbye")
 
-                || normalized.equals("धन्यवाद")
-                || normalized.equals("ओके")
-                || normalized.equals("ठीक है")
-                || normalized.equals("बरं")
                 || normalized.equals("एवढेच")
-                || normalized.equals("झाले")
-
-                || normalized.equals("no thanks")
-                || normalized.equals("no thank you")
-
-                || normalized.equals("नको")
-                || normalized.equals("नको धन्यवाद");
+                || normalized.equals("झाले");
     }
+
 
     /**
      * Requests provider-level hangup for a customer-requested
@@ -874,7 +887,8 @@ public class ConversationInputServiceImpl
      * @param callId application Call public identifier
      */
     private void requestProviderHangup(
-            String callId) {
+            String callId,
+            String hangupReason) {
 
         try {
 
@@ -928,11 +942,12 @@ public class ConversationInputServiceImpl
             }
 
             log.info(
-                    "Requesting provider hangup. " +
-                            "callId={}, provider={}, providerCallId={}",
+                    "Requesting provider hangup. "
+                            + "callId={}, provider={}, providerCallId={}, reason={}",
                     callId,
                     provider,
-                    providerCallId
+                    providerCallId,
+                    hangupReason
             );
 
             telephonyService.hangupCall(
@@ -959,10 +974,11 @@ public class ConversationInputServiceImpl
              * application-level conversation. Therefore a provider
              * hangup exception should not undo that state.
              */
-            log.warn(
-                    "Provider hangup could not be completed because the Exotel " +
-                            "Legs API is not enabled. callId={}",
-                    callId
+            log.error(
+                    "Provider hangup failed. The phone call may still be active. "
+                            + "callId={}",
+                    callId,
+                    exception
             );
         }
     }

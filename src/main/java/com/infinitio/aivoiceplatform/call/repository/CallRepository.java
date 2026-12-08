@@ -45,62 +45,98 @@ public interface CallRepository extends JpaRepository<Call, Long> {
      * Lists calls whose campaign belongs to the tenant, or whose
      * creating user belongs to the tenant for direct calls.
      */
+
+    /**
+     * Lists calls belonging to a tenant.
+     *
+     * Includes campaign calls, direct calls created by tenant users,
+     * and inbound calls whose CallSession identifies the tenant.
+     */
     @Query("""
-            SELECT call
-            FROM Call call
-            LEFT JOIN call.campaignContact campaignContact
-            LEFT JOIN campaignContact.campaign campaign
-            LEFT JOIN campaign.agent agent
-            LEFT JOIN User creator ON creator.id = call.createdBy
-            WHERE call.isDeleted = :isDeleted
-              AND (
-                    (
-                        campaignContact IS NOT NULL
-                        AND agent.tenant.id = :tenantId
+        SELECT DISTINCT call
+        FROM Call call
+        LEFT JOIN call.campaignContact campaignContact
+        LEFT JOIN campaignContact.campaign campaign
+        LEFT JOIN campaign.agent agent
+        LEFT JOIN User creator ON creator.id = call.createdBy
+        LEFT JOIN CallSession callSession
+            ON callSession.callId = call.publicId
+        WHERE call.isDeleted = :isDeleted
+          AND (
+                (
+                    campaignContact IS NOT NULL
+                    AND agent.tenant.id = :tenantId
+                )
+                OR
+                (
+                    campaignContact IS NULL
+                    AND creator.tenant.id = :tenantId
+                )
+                OR
+                (
+                    callSession.tenantId = (
+                        SELECT tenant.publicId
+                        FROM Tenant tenant
+                        WHERE tenant.id = :tenantId
                     )
-                    OR
-                    (
-                        campaignContact IS NULL
-                        AND creator.tenant.id = :tenantId
-                    )
-              )
-            ORDER BY call.createdAt DESC
-            """)
+                )
+          )
+        ORDER BY call.createdAt DESC
+        """)
     List<Call> findAllByTenantIdAndIsDeleted(
             @Param("tenantId") Long tenantId,
             @Param("isDeleted") Integer isDeleted
     );
 
+
     /**
      * Checks that a particular call belongs to a tenant.
      * Supports campaign calls and direct calls.
      */
+
+    /**
+     * Checks whether a call belongs to the specified tenant.
+     *
+     * Supports campaign calls, direct calls, and inbound calls
+     * associated with a tenant through CallSession.
+     */
     @Query("""
-            SELECT CASE WHEN COUNT(call) > 0 THEN true ELSE false END
-            FROM Call call
-            LEFT JOIN call.campaignContact campaignContact
-            LEFT JOIN campaignContact.campaign campaign
-            LEFT JOIN campaign.agent agent
-            LEFT JOIN User creator ON creator.id = call.createdBy
-            WHERE call.id = :callId
-              AND call.isDeleted = :isDeleted
-              AND (
-                    (
-                        campaignContact IS NOT NULL
-                        AND agent.tenant.id = :tenantId
+        SELECT CASE WHEN COUNT(call) > 0 THEN true ELSE false END
+        FROM Call call
+        LEFT JOIN call.campaignContact campaignContact
+        LEFT JOIN campaignContact.campaign campaign
+        LEFT JOIN campaign.agent agent
+        LEFT JOIN User creator ON creator.id = call.createdBy
+        LEFT JOIN CallSession callSession
+            ON callSession.callId = call.publicId
+        WHERE call.id = :callId
+          AND call.isDeleted = :isDeleted
+          AND (
+                (
+                    campaignContact IS NOT NULL
+                    AND agent.tenant.id = :tenantId
+                )
+                OR
+                (
+                    campaignContact IS NULL
+                    AND creator.tenant.id = :tenantId
+                )
+                OR
+                (
+                    callSession.tenantId = (
+                        SELECT tenant.publicId
+                        FROM Tenant tenant
+                        WHERE tenant.id = :tenantId
                     )
-                    OR
-                    (
-                        campaignContact IS NULL
-                        AND creator.tenant.id = :tenantId
-                    )
-              )
-            """)
+                )
+          )
+        """)
     boolean existsAccessibleByIdAndTenantId(
             @Param("callId") Long callId,
             @Param("tenantId") Long tenantId,
             @Param("isDeleted") Integer isDeleted
     );
+
 
     /**
      * Lists calls for a campaign contact without tenant filtering.
@@ -233,5 +269,11 @@ public interface CallRepository extends JpaRepository<Call, Long> {
             @Param("campaignId") Long campaignId,
             @Param("tenantId") Long tenantId,
             @Param("isDeleted") Integer isDeleted
+    );
+
+
+    Optional<Call> findByProviderCallIdAndIsDeleted(
+            String providerCallId,
+            Integer isDeleted
     );
 }

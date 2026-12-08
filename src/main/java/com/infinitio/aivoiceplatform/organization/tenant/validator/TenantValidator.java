@@ -66,33 +66,32 @@ public class TenantValidator {
 
         validateRequiredFields(
                 request.getOrganizationPublicId(),
-                request.getTenantCode(),
                 request.getTenantName()
         );
 
-        String tenantCode =
-                normalize(
-                        request.getTenantCode()
-                );
+//        String tenantCode =
+//                normalize(
+//                        request.getTenantCode()
+//                );
 
         String subdomain =
                 normalizeNullable(
                         request.getSubdomain()
                 );
 
-        /*
-         * Tenant code uniqueness.
-         */
-        if (tenantRepository
-                .existsByTenantCodeAndIsDeleted(
-                        tenantCode,
-                        NOT_DELETED
-                )) {
-
-            throw new ConflictException(
-                    TenantMessages.TENANT_CODE_EXISTS
-            );
-        }
+//        /*
+//         * Tenant code uniqueness.
+//         */
+//        if (tenantRepository
+//                .existsByTenantCodeAndIsDeleted(
+//                        tenantCode,
+//                        NOT_DELETED
+//                )) {
+//
+//            throw new ConflictException(
+//                    TenantMessages.TENANT_CODE_EXISTS
+//            );
+//        }
 
         /*
          * Subdomain uniqueness.
@@ -177,7 +176,6 @@ public class TenantValidator {
 
         validateRequiredFields(
                 request.getOrganizationPublicId(),
-                request.getTenantCode(),
                 request.getTenantName()
         );
 
@@ -197,10 +195,10 @@ public class TenantValidator {
                         publicId
                 );
 
-        String tenantCode =
-                normalize(
-                        request.getTenantCode()
-                );
+//        String tenantCode =
+//                normalize(
+//                        request.getTenantCode()
+//                );
 
         String subdomain =
                 normalizeNullable(
@@ -210,24 +208,24 @@ public class TenantValidator {
         /*
          * Tenant code uniqueness.
          */
-        tenantRepository
-                .findByTenantCodeAndIsDeleted(
-                        tenantCode,
-                        NOT_DELETED
-                )
-                .ifPresent(existing -> {
-
-                    if (!existing
-                            .getId()
-                            .equals(
-                                    existingTenant.getId()
-                            )) {
-
-                        throw new ConflictException(
-                                TenantMessages.TENANT_CODE_EXISTS
-                        );
-                    }
-                });
+        //tenantRepository
+//                .findByTenantCodeAndIsDeleted(
+//                        tenantCode,
+//                        NOT_DELETED
+//                )
+//                .ifPresent(existing -> {
+//
+//                    if (!existing
+//                            .getId()
+//                            .equals(
+//                                    existingTenant.getId()
+//                            )) {
+//
+//                        throw new ConflictException(
+//                                TenantMessages.TENANT_CODE_EXISTS
+//                        );
+//                    }
+//                });
 
         /*
          * Subdomain uniqueness.
@@ -393,25 +391,15 @@ public class TenantValidator {
 
     private void validateRequiredFields(
             String organizationPublicId,
-            String tenantCode,
             String tenantName) {
 
         if (isBlank(organizationPublicId)) {
-
             throw new BadRequestException(
                     "Organization is required."
             );
         }
 
-        if (isBlank(tenantCode)) {
-
-            throw new BadRequestException(
-                    "Tenant code is required."
-            );
-        }
-
         if (isBlank(tenantName)) {
-
             throw new BadRequestException(
                     "Tenant name is required."
             );

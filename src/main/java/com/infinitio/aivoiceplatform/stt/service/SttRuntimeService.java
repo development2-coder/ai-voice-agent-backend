@@ -71,4 +71,6 @@ public interface SttRuntimeService {
     void stopStreaming(
             String callId
     );
+
+    void markStreamingFailed(String callId);
 }

@@ -1,4 +1,11 @@
 package com.infinitio.aivoiceplatform.complaint.constant;
 
-public class ComplaintStatus {
+public enum ComplaintStatus {
+    OPEN,
+    ASSIGNED,
+    ACCEPTED,
+    IN_PROGRESS,
+    RESOLVED,
+    CLOSED,
+    TRANSFER_FAILED
 }

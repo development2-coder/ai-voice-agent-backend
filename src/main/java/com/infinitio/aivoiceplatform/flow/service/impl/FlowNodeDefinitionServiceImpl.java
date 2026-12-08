@@ -120,6 +120,9 @@ public class FlowNodeDefinitionServiceImpl
             case CONDITION ->
                     buildConditionDefinition();
 
+            case SWITCH ->
+                    buildSwitchDefinition();
+
             case API ->
                     buildApiDefinition();
 
@@ -280,6 +283,28 @@ public class FlowNodeDefinitionServiceImpl
                 "Condition",
                 "LOGIC",
                 "Routes execution based on a condition.",
+                "git-branch",
+                true,
+                false,
+                false,
+                true,
+                true,
+                true
+        );
+    }
+
+    /**
+     * Builds SWITCH node metadata.
+     *
+     * @return node definition
+     */
+    private FlowNodeDefinitionResponse buildSwitchDefinition() {
+
+        return build(
+                FlowNodeType.SWITCH,
+                "Switch",
+                "LOGIC",
+                "Routes execution to one of multiple outputs based on matching rules.",
                 "git-branch",
                 true,
                 false,

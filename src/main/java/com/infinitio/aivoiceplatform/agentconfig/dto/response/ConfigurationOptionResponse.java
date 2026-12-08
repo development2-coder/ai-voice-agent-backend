@@ -54,4 +54,10 @@ public class ConfigurationOptionResponse {
      * Sample voice recording URL.
      */
     private String sampleAudioUrl;
+
+    /**
+     * TTS provider associated with this voice.
+     * Example: SARVAM, ELEVENLABS.
+     */
+    private String providerCode;
 }

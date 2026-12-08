@@ -13,7 +13,8 @@ import com.infinitio.aivoiceplatform.callsession.service.CallSessionStatusServic
 import com.infinitio.aivoiceplatform.callsession.storage.ConversationStorageService;
 import com.infinitio.aivoiceplatform.exception.BadRequestException;
 import com.infinitio.aivoiceplatform.exception.ResourceNotFoundException;
-
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityCallRecorder;
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityMetricsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -42,6 +43,10 @@ public class CallSessionStatusServiceImpl
 
     private final ConversationStorageService
             conversationStorageService;
+
+    private final VoiceQualityCallRecorder voiceQualityCallRecorder;
+
+    private final VoiceQualityMetricsService voiceQualityMetricsService;
 
     /**
      * {@inheritDoc}
@@ -80,6 +85,9 @@ public class CallSessionStatusServiceImpl
                             );
                         });
 
+        CallSessionStatus previousStatus =
+                callSession.getStatus();
+
         log.info(
                 "Call session status transition. " +
                         "callId={}, oldStatus={}, newStatus={}",
@@ -115,6 +123,36 @@ public class CallSessionStatusServiceImpl
                 callSessionRepository.save(
                         callSession
                 );
+
+
+        if (CallSessionStatus.ENDED.equals(
+                savedCallSession.getStatus()
+        )) {
+
+            String finalStatus =
+                    CallSessionStatus.TRANSFERRING.equals(previousStatus)
+                            ? "TRANSFERRED"
+                            : "COMPLETED";
+
+            boolean newlyFinished =
+                    voiceQualityCallRecorder.finishCall(
+                            callId,
+                            finalStatus
+                    );
+
+            if (newlyFinished) {
+
+                if ("TRANSFERRED".equals(finalStatus)) {
+
+                    voiceQualityMetricsService.recordCallTransferred();
+
+                } else {
+
+                    voiceQualityMetricsService.recordCallCompleted();
+                }
+            }
+        }
+
 
         log.info(
                 "Call session status updated successfully. " +

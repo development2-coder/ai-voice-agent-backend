@@ -48,12 +48,12 @@ public class PhoneNumberValidator {
             );
         }
 
-        if (request.getAgentPublicId() == null
-                || request.getAgentPublicId().isBlank()) {
-            throw new BadRequestException(
-                    "Agent is required."
-            );
-        }
+//        if (request.getAgentPublicId() == null
+//                || request.getAgentPublicId().isBlank()) {
+//            throw new BadRequestException(
+//                    "Agent is required."
+//            );
+//        }
 
         if (request.getProvider() == null
                 || request.getProvider().isBlank()) {
@@ -117,12 +117,12 @@ public class PhoneNumberValidator {
             );
         }
 
-        if (request.getAgentPublicId() == null
-                || request.getAgentPublicId().isBlank()) {
-            throw new BadRequestException(
-                    "Agent is required."
-            );
-        }
+//        if (request.getAgentPublicId() == null
+//                || request.getAgentPublicId().isBlank()) {
+//            throw new BadRequestException(
+//                    "Agent is required."
+//            );
+//        }
 
         if (request.getProvider() == null
                 || request.getProvider().isBlank()) {

@@ -6,6 +6,9 @@ import org.springframework.stereotype.Component;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Configuration properties for Exotel telephony integration.
  *
@@ -97,4 +100,39 @@ public class ExotelProperties {
      * </p>
      */
     private String ccmBaseUrl;
+
+    /**
+     * Optional provider-supported status callback events.
+     *
+     * Configure only values verified for the active Exotel API.
+     * Leave empty to omit the StatusCallbackEvents parameter.
+     */
+    private List<String> statusCallbackEvents = new ArrayList<>();
+
+    /**
+     * Shared secret used to authenticate Exotel's
+     * transfer-announcement callback.
+     */
+    private String transferWebhookSecret;
+
+    /**
+     * Exotel Bridge API base URL.
+     */
+    private String bridgeApiBaseUrl;
+
+    /**
+     * Public Exotel leg event endpoint.
+     */
+    private String legEventEndpoint;
+
+    /**
+     * Public callback URL for bridge events, if supported
+     * by the Exotel integration configured for this account.
+     */
+    private String bridgeEventEndpoint;
+
+    /**
+     * Supervisor call timeout.
+     */
+    private Integer supervisorRingTimeout = 30;
 }

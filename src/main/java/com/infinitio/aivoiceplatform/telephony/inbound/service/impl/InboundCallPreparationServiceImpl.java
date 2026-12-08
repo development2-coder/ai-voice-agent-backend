@@ -18,7 +18,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.infinitio.aivoiceplatform.flow.service.impl.ActiveFlowResolverService;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -51,6 +51,8 @@ public class InboundCallPreparationServiceImpl
             inboundPhoneNumberRepository;
 
     private final FlowRepository flowRepository;
+
+    private final ActiveFlowResolverService activeFlowResolverService;
 
     private final CallSessionCreateService
             callSessionCreateService;
@@ -145,6 +147,28 @@ public class InboundCallPreparationServiceImpl
                             + "with an Agent."
             );
         }
+
+
+        if (phoneNumber.getTenant() == null
+                || phoneNumber.getAgent().getTenant() == null
+                || !Objects.equals(
+                phoneNumber.getTenant().getId(),
+                phoneNumber.getAgent().getTenant().getId()
+        )) {
+
+            log.error(
+                    "Inbound phone number and Agent tenant mismatch. "
+                            + "phoneNumberId={}, agentPublicId={}",
+                    phoneNumber.getId(),
+                    phoneNumber.getAgent().getPublicId()
+            );
+
+            throw new IllegalStateException(
+                    "Inbound phone number and Agent must belong "
+                            + "to the same tenant."
+            );
+        }
+
 
         log.info(
                 "Inbound phone number resolved. " +
@@ -387,135 +411,43 @@ public class InboundCallPreparationServiceImpl
             );
         }
 
+
         if (phoneNumbers.size() > 1) {
 
-            log.warn(
-                    "Multiple inbound phone number configurations " +
-                            "matched. provider={}, calledNumber={}, " +
-                            "matchCount={}",
+            log.error(
+                    "Ambiguous inbound phone number configuration. "
+                            + "provider={}, calledNumber={}, matchCount={}",
                     providerCode,
                     maskPhoneNumber(calledNumber),
                     phoneNumbers.size()
+            );
+
+            throw new IllegalStateException(
+                    "Multiple inbound phone number configurations "
+                            + "matched the called number. "
+                            + "Please correct the phone number configuration."
             );
         }
 
         return phoneNumbers.get(0);
     }
 
+
     /**
-     * Resolves the latest active inbound-compatible Flow.
+     * Resolves the active inbound-compatible Flow.
+     *
+     * Only flows that are not deleted, active, and have ACTIVE
+     * status and INBOUND/BOTH flow type are eligible.
      *
      * @param agentId Agent database identifier
      * @return active inbound Flow
      */
-    /**
-     * Resolves the latest active inbound-compatible Flow.
-     *
-     * <p>
-     * Only flows that are active, not deleted, have ACTIVE status,
-     * and support inbound execution are eligible.
-     * </p>
-     *
-     * @param agentId Agent database identifier
-     * @return active inbound Flow
-     */
-    private Flow resolveActiveInboundFlow(
-            Long agentId) {
+    private Flow resolveActiveInboundFlow(Long agentId) {
 
-        if (agentId == null) {
-
-            log.error(
-                    "Unable to resolve inbound Flow because " +
-                            "agentId is null."
-            );
-
-            throw new IllegalStateException(
-                    "Agent is required to resolve an inbound Flow."
-            );
-        }
-
-        List<Flow> flows =
-                flowRepository.findAllByAgentIdAndIsDeleted(
-                        agentId,
-                        0
-                );
-
-        if (flows == null || flows.isEmpty()) {
-
-            log.error(
-                    "No Flow configuration found for inbound Agent. " +
-                            "agentId={}",
-                    agentId
-            );
-
-            throw new IllegalStateException(
-                    "No Flow configuration found for the Agent."
-            );
-        }
-
-        Optional<Flow> activeInboundFlow =
-                flows.stream()
-                        .filter(Objects::nonNull)
-                        .filter(
-                                flow ->
-                                        flow.getIsDeleted() != null
-                                                && flow.getIsDeleted() == 0
-                        )
-                        .filter(
-                                flow ->
-                                        flow.getIsActive() != null
-                                                && flow.getIsActive() == 1
-                        )
-                        .filter(
-                                flow ->
-                                        flow.getStatus()
-                                                == FlowStatus.ACTIVE
-                        )
-                        .filter(
-                                flow ->
-                                        flow.getFlowType()
-                                                == FlowType.INBOUND
-                                                || flow.getFlowType()
-                                                == FlowType.BOTH
-                        )
-                        .max(
-                                Comparator.comparing(
-                                        Flow::getVersion,
-                                        Comparator.nullsFirst(
-                                                Integer::compareTo
-                                        )
-                                )
-                        );
-
-        if (activeInboundFlow.isEmpty()) {
-
-            log.error(
-                    "No active inbound-compatible Flow found. " +
-                            "agentId={}, totalFlows={}",
-                    agentId,
-                    flows.size()
-            );
-
-            throw new IllegalStateException(
-                    "No active inbound Flow is configured "
-                            + "for the Agent."
-            );
-        }
-
-        Flow selectedFlow =
-                activeInboundFlow.get();
-
-        log.info(
-                "Active inbound Flow selected. " +
-                        "agentId={}, flowPublicId={}, " +
-                        "flowVersion={}, flowType={}",
+        return activeFlowResolverService.resolveActiveFlow(
                 agentId,
-                selectedFlow.getPublicId(),
-                selectedFlow.getVersion(),
-                selectedFlow.getFlowType()
+                FlowType.INBOUND
         );
-
-        return selectedFlow;
     }
 
     /**

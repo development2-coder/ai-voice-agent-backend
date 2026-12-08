@@ -8,6 +8,7 @@ import com.infinitio.aivoiceplatform.orchestrator.service.ConversationOrchestrat
 import com.infinitio.aivoiceplatform.runtimepersistence.RuntimePersistenceService;
 import com.infinitio.aivoiceplatform.stt.dto.runtime.SttTranscriptionResponse;
 import com.infinitio.aivoiceplatform.stt.provider.SttStreamingListener;
+import com.infinitio.aivoiceplatform.stt.service.LanguageDetectionService;
 import com.infinitio.aivoiceplatform.stt.service.SttRuntimeService;
 import com.infinitio.aivoiceplatform.tts.streaming.TtsAudioStreamRegistry;
 import com.infinitio.aivoiceplatform.voicegateway.constant.VoiceGatewayConstants;
@@ -20,6 +21,7 @@ import com.infinitio.aivoiceplatform.voicegateway.dto.response.VoiceGatewayRespo
 import com.infinitio.aivoiceplatform.voicegateway.service.VoiceGatewayCallContextService;
 import com.infinitio.aivoiceplatform.voicegateway.service.VoiceGatewayService;
 import com.infinitio.aivoiceplatform.voicegateway.websocket.VoiceGatewayWebSocketSessionRegistry;
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityMetricsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -30,7 +32,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-
+import com.infinitio.aivoiceplatform.agent.entity.Agent;
+import com.infinitio.aivoiceplatform.agent.repository.AgentRepository;
+import com.infinitio.aivoiceplatform.flow.constant.FlowStatus;
+import com.infinitio.aivoiceplatform.flow.entity.Flow;
+import com.infinitio.aivoiceplatform.flow.repository.FlowRepository;
+import java.util.concurrent.TimeUnit;
+import java.util.Objects;
+import com.infinitio.aivoiceplatform.voicequality.service.VoiceQualityCallRecorder;
+import static com.infinitio.aivoiceplatform.common.constants.ApplicationConstants.ACTIVE;
+import static com.infinitio.aivoiceplatform.common.constants.ApplicationConstants.NOT_DELETED;
 /**
  * Default implementation of the Voice Gateway service.
  *
@@ -61,6 +72,9 @@ public class VoiceGatewayServiceImpl
     private final ConversationOrchestratorService
             conversationOrchestratorService;
 
+    private final VoiceQualityMetricsService
+            voiceQualityMetricsService;
+
     private final SttRuntimeService sttRuntimeService;
 
     private final VoiceGatewayWebSocketSessionRegistry
@@ -76,6 +90,18 @@ public class VoiceGatewayServiceImpl
 
     private final Map<String, Long> lastTranscriptTime =
             new ConcurrentHashMap<>();
+
+    private final LanguageDetectionService languageDetectionService;
+
+    /**
+     * Repository for validating the Agent assigned to a call.
+     */
+    private final AgentRepository agentRepository;
+
+    /**
+     * Repository for validating the Flow assigned to a call.
+     */
+    private final FlowRepository flowRepository;
 
     /**
      * Stores whether caller speech has been detected by VAD
@@ -111,6 +137,8 @@ public class VoiceGatewayServiceImpl
     private final Map<String, Long>
             lastProcessedTranscriptTimes =
             new ConcurrentHashMap<>();
+
+    private final VoiceQualityCallRecorder voiceQualityCallRecorder;
 
     // =========================================================
     // START STREAM
@@ -166,6 +194,15 @@ public class VoiceGatewayServiceImpl
                 callSession
         );
 
+        boolean newQualityRecord =
+                voiceQualityCallRecorder.startCall(
+                        request.getCallId()
+                );
+
+        if (newQualityRecord) {
+            voiceQualityMetricsService.recordCallStarted();
+        }
+
         String tenantId =
                 callSession.getTenantId();
 
@@ -180,6 +217,11 @@ public class VoiceGatewayServiceImpl
 
         String language =
                 callSession.getLanguage();
+
+        languageDetectionService.initialize(
+                request.getCallId(),
+                language
+        );
 
         log.info(
                 "{} Runtime context resolved. " +
@@ -329,14 +371,13 @@ public class VoiceGatewayServiceImpl
             return;
         }
 
-        CompletableFuture.delayedExecutor(
-                500,
-                java.util.concurrent.TimeUnit.MILLISECONDS
-        ).execute(
+
+        CompletableFuture.runAsync(
                 () -> startInitialConversation(
                         callId
                 )
         );
+
     }
 
     /**
@@ -344,86 +385,162 @@ public class VoiceGatewayServiceImpl
      *
      * @param callId application Call ID
      */
-    private void startInitialConversation(
-            String callId) {
+//    private void startInitialConversation(
+//            String callId) {
+//
+//        try {
+//
+//            CallSessionResponseDto callSession =
+//                    callContextService.resolveCallSession(
+//                            callId
+//                    );
+//
+//            if (callSession == null) {
+//
+//                conversationStarted.remove(
+//                        callId
+//                );
+//
+//                throw new IllegalStateException(
+//                        VoiceGatewayMessages.RUNTIME_STATE_UNAVAILABLE
+//                );
+//            }
+//
+//            validateRuntimeContext(
+//                    callSession
+//            );
+//
+//            StartConversationRequestDto request =
+//                    StartConversationRequestDto.builder()
+//                            .callId(
+//                                    callId
+//                            )
+//                            .tenantId(
+//                                    callSession.getTenantId()
+//                            )
+//                            .agentId(
+//                                    callSession.getAgentId()
+//                            )
+//                            .agentVersion(
+//                                    callSession.getAgentVersion()
+//                            )
+//                            .flowPublicId(
+//                                    callSession.getFlowPublicId()
+//                            )
+//                            .language(
+//                                    callSession.getLanguage()
+//                            )
+//                            .build();
+//
+//            log.info(
+//                    "{} Starting initial conversation immediately. " +
+//                            "callId={}, flowPublicId={}, language={}",
+//                    VoiceGatewayConstants.LOG_PREFIX,
+//                    callId,
+//                    callSession.getFlowPublicId(),
+//                    callSession.getLanguage()
+//            );
+//
+//            conversationOrchestratorService.start(
+//                    request
+//            );
+//
+//            log.info(
+//                    "{} Initial conversation started successfully. " +
+//                            "callId={}",
+//                    VoiceGatewayConstants.LOG_PREFIX,
+//                    callId
+//            );
+//
+//        } catch (Exception exception) {
+//
+//            /*
+//             * Allow a retry only if the conversation could not
+//             * actually be started.
+//             */
+//            conversationStarted.remove(
+//                    callId
+//            );
+//
+//            log.error(
+//                    "{} Failed to start initial conversation. " +
+//                            "callId={}",
+//                    VoiceGatewayConstants.LOG_PREFIX,
+//                    callId,
+//                    exception
+//            );
+//        }
+//    }
+
+    private void startInitialConversation(String callId) {
+
+        long conversationStartNanos = System.nanoTime();
 
         try {
 
+            long sessionLookupStartNanos = System.nanoTime();
+
             CallSessionResponseDto callSession =
-                    callContextService.resolveCallSession(
-                            callId
-                    );
+                    callContextService.resolveCallSession(callId);
+
+            log.info(
+                    "INITIAL_GREETING_TIMING: call session resolved. "
+                            + "callId={}, durationMs={}",
+                    callId,
+                    TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - sessionLookupStartNanos
+                    )
+            );
 
             if (callSession == null) {
-
-                conversationStarted.remove(
-                        callId
-                );
-
+                conversationStarted.remove(callId);
                 throw new IllegalStateException(
                         VoiceGatewayMessages.RUNTIME_STATE_UNAVAILABLE
                 );
             }
 
-            validateRuntimeContext(
-                    callSession
-            );
+            validateRuntimeContext(callSession);
 
             StartConversationRequestDto request =
                     StartConversationRequestDto.builder()
-                            .callId(
-                                    callId
-                            )
-                            .tenantId(
-                                    callSession.getTenantId()
-                            )
-                            .agentId(
-                                    callSession.getAgentId()
-                            )
-                            .agentVersion(
-                                    callSession.getAgentVersion()
-                            )
-                            .flowPublicId(
-                                    callSession.getFlowPublicId()
-                            )
-                            .language(
-                                    callSession.getLanguage()
-                            )
+                            .callId(callId)
+                            .tenantId(callSession.getTenantId())
+                            .agentId(callSession.getAgentId())
+                            .agentVersion(callSession.getAgentVersion())
+                            .flowPublicId(callSession.getFlowPublicId())
+                            .language(callSession.getLanguage())
                             .build();
 
             log.info(
-                    "{} Starting initial conversation immediately. " +
-                            "callId={}, flowPublicId={}, language={}",
-                    VoiceGatewayConstants.LOG_PREFIX,
+                    "INITIAL_GREETING_TIMING: starting orchestrator. "
+                            + "callId={}, elapsedMs={}",
                     callId,
-                    callSession.getFlowPublicId(),
-                    callSession.getLanguage()
+                    TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - conversationStartNanos
+                    )
             );
 
-            conversationOrchestratorService.start(
-                    request
-            );
+            long orchestratorStartNanos = System.nanoTime();
+
+            conversationOrchestratorService.start(request);
 
             log.info(
-                    "{} Initial conversation started successfully. " +
-                            "callId={}",
-                    VoiceGatewayConstants.LOG_PREFIX,
-                    callId
+                    "INITIAL_GREETING_TIMING: orchestrator returned. "
+                            + "callId={}, orchestratorDurationMs={}, totalDurationMs={}",
+                    callId,
+                    TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - orchestratorStartNanos
+                    ),
+                    TimeUnit.NANOSECONDS.toMillis(
+                            System.nanoTime() - conversationStartNanos
+                    )
             );
 
         } catch (Exception exception) {
-
-            /*
-             * Allow a retry only if the conversation could not
-             * actually be started.
-             */
-            conversationStarted.remove(
-                    callId
-            );
+            conversationStarted.remove(callId);
 
             log.error(
-                    "{} Failed to start initial conversation. " +
-                            "callId={}",
+                    "{} Failed to start initial conversation. callId={}",
                     VoiceGatewayConstants.LOG_PREFIX,
                     callId,
                     exception
@@ -713,8 +830,11 @@ public class VoiceGatewayServiceImpl
      *
      * @param callId application Call ID
      */
+
     private void stopRuntimeResources(
             String callId) {
+
+        languageDetectionService.remove(callId);
 
         pendingBargeIns.remove(
                 callId
@@ -807,6 +927,7 @@ public class VoiceGatewayServiceImpl
             String callId,
             String streamId) {
 
+
         if (callId == null
                 || callId.isBlank()) {
 
@@ -821,6 +942,12 @@ public class VoiceGatewayServiceImpl
                 VoiceGatewayConstants.LOG_PREFIX,
                 callId,
                 streamId
+        );
+
+        voiceQualityMetricsService.recordInterruption();
+
+        voiceQualityCallRecorder.recordInterruption(
+                callId
         );
 
         /*
@@ -902,11 +1029,40 @@ public class VoiceGatewayServiceImpl
                 audioBase64 != null
                         && !audioBase64.isBlank();
 
+
         boolean completed =
                 response.isCompleted();
 
         boolean transferred =
                 response.isTransferred();
+
+        if (completed) {
+
+            boolean newlyFinished =
+                    voiceQualityCallRecorder.finishCall(
+                            callId,
+                            "COMPLETED"
+                    );
+
+            if (newlyFinished) {
+
+                voiceQualityMetricsService.recordCallCompleted();
+            }
+
+        } else if (transferred) {
+
+            boolean newlyTransferred =
+                    voiceQualityCallRecorder.finishCall(
+                            callId,
+                            "TRANSFERRED"
+                    );
+
+            if (newlyTransferred) {
+
+                voiceQualityMetricsService.recordCallTransferred();
+            }
+        }
+
 
         boolean liveTtsStreaming =
                 ttsAudioStreamRegistry.getListener(
@@ -1022,17 +1178,40 @@ public class VoiceGatewayServiceImpl
      *
      * @param callSession Call Session response
      */
+
+    /**
+     * Validates the persisted runtime context before the Voice
+     * Gateway starts STT or the initial AI conversation.
+     *
+     * @param callSession Call Session response
+     */
     private void validateRuntimeContext(
             CallSessionResponseDto callSession) {
 
-        if (callSession.getTenantId() == null
-                || callSession.getTenantId().isBlank()) {
+        if (callSession == null) {
+            throw new IllegalStateException(
+                    VoiceGatewayMessages.RUNTIME_STATE_UNAVAILABLE
+            );
+        }
+
+        String callId = callSession.getCallId();
+        String tenantPublicId = callSession.getTenantId();
+        String agentPublicId = callSession.getAgentId();
+        String flowPublicId = callSession.getFlowPublicId();
+
+        if (tenantPublicId == null || tenantPublicId.isBlank()
+                || agentPublicId == null || agentPublicId.isBlank()
+                || flowPublicId == null || flowPublicId.isBlank()) {
 
             log.error(
-                    "{} Tenant ID missing from Call Session. " +
-                            "callId={}",
+                    "{} Required runtime identifiers are missing. "
+                            + "callId={}, tenantPresent={}, "
+                            + "agentPresent={}, flowPresent={}",
                     VoiceGatewayConstants.LOG_PREFIX,
-                    callSession.getCallId()
+                    callId,
+                    tenantPublicId != null && !tenantPublicId.isBlank(),
+                    agentPublicId != null && !agentPublicId.isBlank(),
+                    flowPublicId != null && !flowPublicId.isBlank()
             );
 
             throw new IllegalStateException(
@@ -1040,36 +1219,149 @@ public class VoiceGatewayServiceImpl
             );
         }
 
-        if (callSession.getAgentId() == null
-                || callSession.getAgentId().isBlank()) {
+        Agent agent = agentRepository
+                .findByPublicIdAndIsDeleted(
+                        agentPublicId,
+                        NOT_DELETED
+                )
+                .orElseThrow(() -> {
+                    log.error(
+                            "{} Agent not found or deleted. "
+                                    + "callId={}, agentPublicId={}",
+                            VoiceGatewayConstants.LOG_PREFIX,
+                            callId,
+                            agentPublicId
+                    );
 
+                    return new IllegalStateException(
+                            "The Agent assigned to this call "
+                                    + "does not exist or has been deleted."
+                    );
+                });
+
+        if (!Objects.equals(agent.getIsActive(), ACTIVE)) {
             log.error(
-                    "{} Agent ID missing from Call Session. " +
-                            "callId={}",
+                    "{} Agent is inactive. callId={}, agentPublicId={}",
                     VoiceGatewayConstants.LOG_PREFIX,
-                    callSession.getCallId()
+                    callId,
+                    agentPublicId
             );
 
             throw new IllegalStateException(
-                    VoiceGatewayMessages.RUNTIME_STATE_UNAVAILABLE
+                    "The Agent assigned to this call is inactive."
             );
         }
 
-        if (callSession.getFlowPublicId() == null
-                || callSession.getFlowPublicId().isBlank()) {
+        String actualTenantPublicId = agentRepository
+                .findTenantPublicIdByPublicIdAndIsDeleted(
+                        agentPublicId,
+                        NOT_DELETED
+                )
+                .orElseThrow(() -> new IllegalStateException(
+                        "The Tenant assigned to the Agent could not be resolved."
+                ));
+
+        if (!Objects.equals(actualTenantPublicId, tenantPublicId)) {
 
             log.error(
-                    "{} Flow public ID missing from Call Session. " +
-                            "callId={}",
+                    "{} Agent tenant does not match Call Session. "
+                            + "callId={}, agentPublicId={}, tenantPublicId={}, "
+                            + "agentTenantPublicId={}",
                     VoiceGatewayConstants.LOG_PREFIX,
-                    callSession.getCallId()
+                    callId,
+                    agentPublicId,
+                    tenantPublicId,
+                    actualTenantPublicId
+            );
+
+            // Keep the original tenant-mismatch exception from your source.
+
+            throw new IllegalStateException(
+                    "The Agent and Call Session must belong "
+                            + "to the same tenant."
+            );
+        }
+
+        Flow flow = flowRepository
+                .findByPublicIdAndIsDeleted(
+                        flowPublicId,
+                        NOT_DELETED
+                )
+                .orElseThrow(() -> {
+                    log.error(
+                            "{} Flow not found or deleted. "
+                                    + "callId={}, flowPublicId={}",
+                            VoiceGatewayConstants.LOG_PREFIX,
+                            callId,
+                            flowPublicId
+                    );
+
+                    return new IllegalStateException(
+                            "The Flow assigned to this call "
+                                    + "does not exist or has been deleted."
+                    );
+                });
+
+        if (!Objects.equals(flow.getIsActive(), ACTIVE)
+                || flow.getStatus() != FlowStatus.ACTIVE) {
+
+            log.error(
+                    "{} Flow is not active. callId={}, "
+                            + "flowPublicId={}, status={}, isActive={}",
+                    VoiceGatewayConstants.LOG_PREFIX,
+                    callId,
+                    flowPublicId,
+                    flow.getStatus(),
+                    flow.getIsActive()
             );
 
             throw new IllegalStateException(
-                    VoiceGatewayMessages.RUNTIME_STATE_UNAVAILABLE
+                    "The Flow assigned to this call is not active."
             );
         }
+
+        String flowAgentPublicId = flowRepository
+                .findAgentPublicIdByPublicIdAndIsDeleted(
+                        flowPublicId,
+                        NOT_DELETED
+                )
+                .orElseThrow(() -> new IllegalStateException(
+                        "The Agent owning the Flow could not be resolved."
+                ));
+
+        if (!Objects.equals(flowAgentPublicId, agentPublicId)) {
+
+            log.error(
+                    "{} Flow does not belong to the assigned Agent. "
+                            + "callId={}, flowPublicId={}, agentPublicId={}, "
+                            + "flowAgentPublicId={}",
+                    VoiceGatewayConstants.LOG_PREFIX,
+                    callId,
+                    flowPublicId,
+                    agentPublicId,
+                    flowAgentPublicId
+            );
+
+            // Keep the original Flow/Agent mismatch exception from your source.
+
+            throw new IllegalStateException(
+                    "The Flow must belong to the Agent assigned "
+                            + "to this call."
+            );
+        }
+
+        log.info(
+                "{} Runtime context validation successful. "
+                        + "callId={}, tenantPublicId={}, "
+                        + "agentPublicId={}, flowPublicId={}",
+                VoiceGatewayConstants.LOG_PREFIX,
+                callId,
+                tenantPublicId,
+                agentPublicId,
+                flowPublicId
+        );
     }
+
 
     // =========================================================
     // REQUEST VALIDATION
@@ -1339,29 +1631,50 @@ public class VoiceGatewayServiceImpl
              * @param transcript partial transcript
              * @return true when transcript is meaningful
              */
+
             private boolean isMeaningfulBargeInTranscript(
                     String transcript) {
 
-                if (transcript == null
-                        || transcript.isBlank()) {
-
+                if (transcript == null || transcript.isBlank()) {
                     return false;
                 }
 
-                String normalizedTranscript =
-                        transcript.trim();
+                String normalizedTranscript = transcript.trim();
+                String normalizedLowercase =
+                        normalizedTranscript.toLowerCase(Locale.ROOT);
+
+                /*
+                 * Accept common short commands and acknowledgements.
+                 * This allows genuine short responses without accepting
+                 * arbitrary one-character STT results such as "I".
+                 */
+                if (normalizedLowercase.equals("ok")
+                        || normalizedLowercase.equals("yes")
+                        || normalizedLowercase.equals("yeah")
+                        || normalizedLowercase.equals("yep")
+                        || normalizedLowercase.equals("no")
+                        || normalizedLowercase.equals("nope")
+                        || normalizedLowercase.equals("stop")
+                        || normalizedLowercase.equals("wait")
+                        || normalizedTranscript.equals("हो")
+                        || normalizedTranscript.equals("नाही")
+                        || normalizedTranscript.equals("हाँ")
+                        || normalizedTranscript.equals("नहीं")
+                        || normalizedTranscript.equals("जी")) {
+
+                    return true;
+                }
 
                 if (normalizedTranscript.length() < 3) {
-
                     return false;
                 }
 
-                String[] words =
-                        normalizedTranscript.split("\\s+");
+                String[] words = normalizedTranscript.split("\\s+");
 
                 return words.length >= 2
                         || normalizedTranscript.length() >= 8;
             }
+
 
             /**
              * Handles final STT transcription.
@@ -1384,6 +1697,25 @@ public class VoiceGatewayServiceImpl
 
                 String detectedLanguage =
                         response.getLanguage();
+
+                String acceptedLanguage =
+                        languageDetectionService.resolveAcceptedLanguage(
+                                finalCallId,
+                                detectedLanguage,
+                                transcript,
+                                response.getLanguageProbability()
+                        );
+
+                log.info(
+                        "STT language decision. " +
+                                "callId={}, detectedLanguage={}, " +
+                                "acceptedLanguage={}, confidence={}, transcript={}",
+                        finalCallId,
+                        detectedLanguage,
+                        acceptedLanguage,
+                        response.getLanguageProbability(),
+                        transcript
+                );
 
 //                pendingBargeIns.remove(
 //                        finalCallId
@@ -1459,14 +1791,19 @@ public class VoiceGatewayServiceImpl
                     return;
                 }
 
+
                 log.info(
-                        "{} Final STT transcript received. " +
-                                "callId={}, language={}, transcript={}",
+                        "{} Final transcript accepted for processing. " +
+                                "callId={}, detectedLanguage={}, acceptedLanguage={}, " +
+                                "confidence={}, transcriptLength={}",
                         VoiceGatewayConstants.LOG_PREFIX,
                         finalCallId,
                         detectedLanguage,
-                        transcript
+                        acceptedLanguage,
+                        response.getLanguageProbability(),
+                        transcript.length()
                 );
+
 
                 /*
                  * Persist only after duplicate validation.
@@ -1490,28 +1827,42 @@ public class VoiceGatewayServiceImpl
                      * playing, treat the final STT transcript as a genuine
                      * caller barge-in.
                      */
-                    if (playbackActive
-                            && callerBargeInPending) {
 
-                        log.info(
-                                "{} Caller final STT confirmed during AI playback. " +
-                                        "Processing caller barge-in. callId={}, transcript={}",
-                                VoiceGatewayConstants.LOG_PREFIX,
-                                finalCallId,
-                                transcript
-                        );
+                    if (playbackActive && callerBargeInPending) {
 
-                        pendingBargeIns.remove(
-                                finalCallId
-                        );
+                        if (!isMeaningfulBargeInTranscript(transcript)) {
 
-                        processBargeIn(
-                                finalCallId,
-                                streamId
-                        );
+                            pendingBargeIns.remove(finalCallId);
 
-                        playbackActive = false;
+                            log.info(
+                                    "{} Ignoring weak final STT transcript during AI playback. " +
+                                            "callId={}, transcript={}",
+                                    VoiceGatewayConstants.LOG_PREFIX,
+                                    finalCallId,
+                                    transcript
+                            );
+
+                        } else {
+
+                            log.info(
+                                    "{} Caller final STT confirmed during AI playback. " +
+                                            "Processing caller barge-in. callId={}, transcript={}",
+                                    VoiceGatewayConstants.LOG_PREFIX,
+                                    finalCallId,
+                                    transcript
+                            );
+
+                            pendingBargeIns.remove(finalCallId);
+
+                            processBargeIn(
+                                    finalCallId,
+                                    streamId
+                            );
+
+                            playbackActive = false;
+                        }
                     }
+
 
                     /*
                      * If AI is speaking and there was no caller speech
@@ -1546,6 +1897,17 @@ public class VoiceGatewayServiceImpl
                             "STT_STREAMING"
                     );
 
+
+                    log.info(
+                            "{} Final caller transcript persisted. callId={}, " +
+                                    "transcriptLength={}, language={}",
+                            VoiceGatewayConstants.LOG_PREFIX,
+                            finalCallId,
+                            transcript.length(),
+                            detectedLanguage
+                    );
+
+
                 } catch (Exception exception) {
 
                     log.error(
@@ -1557,6 +1919,18 @@ public class VoiceGatewayServiceImpl
                     );
                 }
 
+
+                log.info(
+                        "{} Forwarding final transcript to Conversation Orchestrator. " +
+                                "callId={}, streamId={}, language={}, transcriptLength={}",
+                        VoiceGatewayConstants.LOG_PREFIX,
+                        finalCallId,
+                        streamId,
+                        acceptedLanguage,
+                        transcript.length()
+                );
+
+
                 /*
                  * IMPORTANT:
                  * processFinalTranscript() in your existing backend
@@ -1566,7 +1940,7 @@ public class VoiceGatewayServiceImpl
                         finalCallId,
                         streamId,
                         transcript,
-                        detectedLanguage
+                        acceptedLanguage
                 );
             }
 
@@ -1677,6 +2051,27 @@ public class VoiceGatewayServiceImpl
                             .processTranscript(
                                     request
                             );
+
+
+            log.info(
+                    "{} Conversation Orchestrator response received. " +
+                            "callId={}, action={}, waitingForUser={}, " +
+                            "responseTextPresent={}, responseTextLength={}",
+                    VoiceGatewayConstants.LOG_PREFIX,
+                    callId,
+                    orchestratorResponse == null
+                            ? null : orchestratorResponse.getAction(),
+                    orchestratorResponse != null
+                            && orchestratorResponse.isWaitingForUser(),
+                    orchestratorResponse != null
+                            && orchestratorResponse.getResponseText() != null
+                            && !orchestratorResponse.getResponseText().isBlank(),
+                    orchestratorResponse == null
+                            || orchestratorResponse.getResponseText() == null
+                            ? 0
+                            : orchestratorResponse.getResponseText().length()
+            );
+
 
             VoiceGatewayResponseDto
                     gatewayResponse =

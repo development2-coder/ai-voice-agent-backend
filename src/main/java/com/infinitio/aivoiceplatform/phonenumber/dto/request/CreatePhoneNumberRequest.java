@@ -18,8 +18,13 @@ import lombok.*;
 @AllArgsConstructor
 public class CreatePhoneNumberRequest {
 
-    @NotBlank(message = "Agent is required.")
     private String agentPublicId;
+
+    /**
+     * Client tenant to receive the phone number.
+     * Required for SUPER_ADMIN number registration.
+     */
+    private String tenantPublicId;
 
     @NotBlank(message = "Phone number is required.")
     @Size(max = PhoneNumberConstants.PHONE_NUMBER_MAX_LENGTH)

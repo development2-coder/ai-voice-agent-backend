@@ -23,6 +23,18 @@ public final class FlowExecutionContextKeys {
     public static final String WAITING_VARIABLE =
             "_waitingVariable";
 
+    public static final String WAITING_INPUT_FIELDS =
+            "_waitingInputFields";
+
+    public static final String WAITING_INPUT_INDEX =
+            "_waitingInputIndex";
+
+    public static final String WAITING_INPUT_OBJECT =
+            "_waitingInputObject";
+
+    public static final String WAITING_INPUT_VALUES =
+            "_waitingInputValues";
+
     /**
      * Variable used while waiting for an API response.
      */
@@ -205,4 +217,7 @@ public final class FlowExecutionContextKeys {
      */
     public static final String END_CONVERSATION =
             "endConversation";
+
+    public static final String WAITING_INPUT_PROMPT =
+            "_waitingInputPrompt";
 }

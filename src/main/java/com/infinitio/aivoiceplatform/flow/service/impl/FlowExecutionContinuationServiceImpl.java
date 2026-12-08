@@ -20,6 +20,9 @@ import com.infinitio.aivoiceplatform.flow.service.FlowTransitionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -55,6 +58,8 @@ public class FlowExecutionContinuationServiceImpl
 
     private final FlowExecutionRuntimeService runtimeService;
 
+    private final ObjectMapper objectMapper;
+
     // =========================================================
     // NORMAL CONTINUATION
     // =========================================================
@@ -76,9 +81,96 @@ public class FlowExecutionContinuationServiceImpl
                         request.getExecutionPublicId()
                 );
 
-        validateExecutionState(
-                execution
-        );
+        FlowExecutionStatus currentStatus = execution.getStatus();
+
+// A late transcript must not restart an already transferred Flow.
+        if (currentStatus == FlowExecutionStatus.TRANSFERRED) {
+
+            log.info(
+                    "Ignoring late STT for transferred Flow execution. executionPublicId={}",
+                    execution.getPublicId()
+            );
+
+            FlowNode currentNode = findCurrentNode(execution);
+
+            return FlowExecutionResult.builder()
+                    .executionPublicId(execution.getPublicId())
+                    .status(currentStatus)
+                    .currentNodeKey(currentNode.getNodeKey())
+                    .currentNodeType(currentNode.getNodeType().name())
+                    .action("TRANSFER")
+                    .waitingForInput(false)
+                    .transferred(true)
+                    .completed(false)
+                    .context(
+                            flowContextService.readContext(
+                                    execution.getContextData()
+                            )
+                    )
+                    .build();
+        }
+
+        validateExecutionState(execution);
+
+        /*
+         * Do not advance the Flow when an external operation
+         * is still waiting for its response.
+         *
+         * AI processing is handled by ConversationAiService.
+         * API processing is handled by continueWithApiResponse().
+         * Timer processing is handled by continueAfterWait().
+         */
+//        FlowExecutionStatus currentStatus =
+//                execution.getStatus();
+
+        if (currentStatus == FlowExecutionStatus.WARM_TRANSFER_PENDING
+                || currentStatus == FlowExecutionStatus.WAITING_FOR_AI
+                || currentStatus == FlowExecutionStatus.WAITING_FOR_API
+                || currentStatus == FlowExecutionStatus.WAITING_FOR_TIMER) {
+
+            log.warn(
+                    "Caller input received while Flow is waiting for an external response. " +
+                            "executionPublicId={}, status={}",
+                    execution.getPublicId(),
+                    currentStatus
+            );
+
+            Map<String, Object> waitingContext =
+                    flowContextService.readContext(
+                            execution.getContextData()
+                    );
+
+            FlowNode waitingNode =
+                    findCurrentNode(execution);
+
+            return FlowExecutionResult.builder()
+                    .executionPublicId(execution.getPublicId())
+                    .status(currentStatus)
+                    .currentNodeKey(waitingNode.getNodeKey())
+                    .currentNodeType(waitingNode.getNodeType().name())
+                    .outputText(null)
+                    .action(
+                            currentStatus == FlowExecutionStatus.WAITING_FOR_AI
+                                    ? "WAIT_FOR_AI"
+                                    : currentStatus == FlowExecutionStatus.WAITING_FOR_API
+                                    ? "WAIT_FOR_API"
+                                    : "WAIT_FOR_TIMER"
+                    )
+                    .waitingForInput(false)
+                    .waitingForAi(
+                            currentStatus == FlowExecutionStatus.WAITING_FOR_AI
+                    )
+                    .waitingForApi(
+                            currentStatus == FlowExecutionStatus.WAITING_FOR_API
+                    )
+                    .waitingForTimer(
+                            currentStatus == FlowExecutionStatus.WAITING_FOR_TIMER
+                    )
+                    .transferred(false)
+                    .completed(false)
+                    .context(waitingContext)
+                    .build();
+        }
 
         Map<String, Object> context =
                 flowContextService.readContext(
@@ -90,10 +182,90 @@ public class FlowExecutionContinuationServiceImpl
                 request.getContext()
         );
 
-        processUserInput(
-                request.getUserInput(),
-                context
+        // Store the latest caller transcript in Flow context.
+// AI_RESPONSE and KNOWLEDGE_BASE nodes use {{transcript}}.
+        String incomingTranscript = request.getUserInput();
+
+        if (incomingTranscript != null
+                && !incomingTranscript.isBlank()) {
+
+            String normalizedTranscript = incomingTranscript.trim();
+
+            context.put(
+                    FlowExecutionContextKeys.TRANSCRIPT,
+                    normalizedTranscript
+            );
+
+            context.put(
+                    "lastTranscript",
+                    normalizedTranscript
+            );
+
+            context.put(
+                    "lastUserInput",
+                    normalizedTranscript
+            );
+
+            log.info(
+                    "Caller transcript added to Flow context. " +
+                            "executionPublicId={}, transcriptLength={}",
+                    execution.getPublicId(),
+                    normalizedTranscript.length()
+            );
+        }
+
+
+        FlowNode currentWaitingNode = findCurrentNode(execution);
+
+        log.info(
+                "Processing caller input for Flow. " +
+                        "executionPublicId={}, callId={}, status={}, " +
+                        "currentNodeKey={}, currentNodeType={}, transcriptLength={}, " +
+                        "waitingVariable={}, multiFieldWaiting={}",
+                execution.getPublicId(),
+                context.get(FlowExecutionContextKeys.CALL_ID),
+                execution.getStatus(),
+                currentWaitingNode.getNodeKey(),
+                currentWaitingNode.getNodeType(),
+                request.getUserInput() == null ? 0 : request.getUserInput().length(),
+                context.get(FlowExecutionContextKeys.WAITING_VARIABLE),
+                context.containsKey(
+                        FlowExecutionContextKeys.WAITING_INPUT_FIELDS
+                )
         );
+
+
+        boolean multiFieldInput =
+                context.containsKey(
+                        FlowExecutionContextKeys.WAITING_INPUT_FIELDS
+                );
+
+        if (multiFieldInput) {
+
+            FlowExecutionResult multiFieldResult =
+                    processMultiFieldUserInput(
+                            execution,
+                            request.getUserInput(),
+                            context
+                    );
+
+            if (multiFieldResult != null) {
+                return multiFieldResult;
+            }
+
+        } else {
+
+            FlowExecutionResult singleFieldResult =
+                    processUserInput(
+                            execution,
+                            request.getUserInput(),
+                            context
+                    );
+
+            if (singleFieldResult != null) {
+                return singleFieldResult;
+            }
+        }
 
         FlowNode currentNode =
                 findCurrentNode(
@@ -252,6 +424,13 @@ public class FlowExecutionContinuationServiceImpl
                 FlowExecutionContextKeys.WAITING_AI_VARIABLE,
                 request.getResponse(),
                 "lastAiResponse"
+        );
+
+// Extract structured complaint fields when the AI response
+// contains the complaint classification JSON.
+        storeComplaintFields(
+                context,
+                request.getResponse()
         );
 
         mergeRequestContext(
@@ -431,49 +610,400 @@ public class FlowExecutionContinuationServiceImpl
     /**
      * Stores incoming user input in the execution context.
      */
-    private void processUserInput(
+
+
+    private FlowExecutionResult processUserInput(
+            FlowExecution execution,
             String userInput,
             Map<String, Object> context) {
 
-        if (userInput == null
-                || userInput.isBlank()) {
+        Object waitingVariable =
+                context.get(FlowExecutionContextKeys.WAITING_VARIABLE);
 
-            return;
+        if (userInput == null || userInput.isBlank()) {
+
+            if (waitingVariable == null) {
+                return null;
+            }
+
+            Object promptObject =
+                    context.get(FlowExecutionContextKeys.WAITING_INPUT_PROMPT);
+
+            String prompt = promptObject == null
+                    ? "Please provide your response."
+                    : String.valueOf(promptObject);
+
+            log.warn(
+                    "Empty single-field USER_INPUT received. " +
+                            "executionPublicId={}, variable={}",
+                    execution.getPublicId(),
+                    waitingVariable
+            );
+
+            return buildSingleFieldWaitResult(
+                    execution,
+                    context,
+                    "I did not receive that information. " + prompt
+            );
         }
+
+        String normalizedInput = userInput.trim();
 
         context.put(
                 "lastUserInput",
-                userInput
+                normalizedInput
         );
 
-        Object waitingVariable =
-                context.get(
-                        FlowExecutionContextKeys
-                                .WAITING_VARIABLE
-                );
-
         if (waitingVariable == null) {
-            return;
+
+            log.debug(
+                    "No single-field USER_INPUT variable configured. " +
+                            "Input remains available in lastUserInput."
+            );
+
+            return null;
         }
 
-        String variableName =
-                String.valueOf(
-                        waitingVariable
-                ).trim();
+        String variableName = String.valueOf(waitingVariable).trim();
 
         if (variableName.isBlank()) {
-            return;
+            throw new IllegalStateException(
+                    "USER_INPUT waiting variable is blank."
+            );
         }
 
         context.put(
                 variableName,
-                userInput
+                normalizedInput
         );
 
-        log.debug(
-                "User input stored in Flow context. variable={}",
-                variableName
+        context.remove(
+                FlowExecutionContextKeys.WAITING_VARIABLE
         );
+
+        context.remove(
+                FlowExecutionContextKeys.WAITING_INPUT_PROMPT
+        );
+
+        log.info(
+                "Single-field USER_INPUT accepted. " +
+                        "executionPublicId={}, variable={}, valueLength={}",
+                execution.getPublicId(),
+                variableName,
+                normalizedInput.length()
+        );
+
+        return null;
+    }
+
+
+
+    private FlowExecutionResult buildSingleFieldWaitResult(
+            FlowExecution execution,
+            Map<String, Object> context,
+            String outputText) {
+
+        execution.setStatus(
+                FlowExecutionStatus.WAITING_FOR_INPUT
+        );
+
+        persistContext(
+                execution,
+                context
+        );
+
+        FlowNode currentNode =
+                findCurrentNode(execution);
+
+        return FlowExecutionResult.builder()
+                .executionPublicId(execution.getPublicId())
+                .status(FlowExecutionStatus.WAITING_FOR_INPUT)
+                .currentNodeKey(currentNode.getNodeKey())
+                .currentNodeType(currentNode.getNodeType().name())
+                .outputText(outputText)
+                .action("WAIT_FOR_INPUT")
+                .waitingForInput(true)
+                .waitingForAi(false)
+                .waitingForApi(false)
+                .waitingForTimer(false)
+                .transferred(false)
+                .completed(false)
+                .context(context)
+                .build();
+    }
+
+
+
+    // =========================================================
+// MULTI-FIELD USER INPUT
+// =========================================================
+
+    @SuppressWarnings("unchecked")
+    private FlowExecutionResult processMultiFieldUserInput(
+            FlowExecution execution,
+            String userInput,
+            Map<String, Object> context) {
+
+        Object fieldsObject = context.get(
+                FlowExecutionContextKeys.WAITING_INPUT_FIELDS
+        );
+
+        Object indexObject = context.get(
+                FlowExecutionContextKeys.WAITING_INPUT_INDEX
+        );
+
+        Object variableObject = context.get(
+                FlowExecutionContextKeys.WAITING_INPUT_OBJECT
+        );
+
+        Object valuesObject = context.get(
+                FlowExecutionContextKeys.WAITING_INPUT_VALUES
+        );
+
+        if (!(fieldsObject instanceof java.util.List<?> fields)
+                || indexObject == null
+                || variableObject == null) {
+            throw new IllegalStateException(
+                    "Multi-field USER_INPUT state is invalid."
+            );
+        }
+
+        int currentIndex = Integer.parseInt(
+                String.valueOf(indexObject)
+        );
+
+        if (currentIndex < 0 || currentIndex >= fields.size()) {
+            throw new IllegalStateException(
+                    "Invalid USER_INPUT field index."
+            );
+        }
+
+        String inputVariable = String.valueOf(variableObject);
+
+        Map<String, Object> collectedValues;
+
+        if (valuesObject instanceof Map<?, ?> existingValues) {
+            collectedValues = (Map<String, Object>) existingValues;
+        } else {
+            collectedValues = new java.util.LinkedHashMap<>();
+        }
+
+        Map<String, Object> currentField =
+                (Map<String, Object>) fields.get(currentIndex);
+
+        String fieldName = String.valueOf(
+                currentField.get("name")
+        );
+
+        String question = String.valueOf(
+                currentField.get("question")
+        );
+
+        boolean required = Boolean.parseBoolean(
+                String.valueOf(
+                        currentField.getOrDefault("required", true)
+                )
+        );
+
+        String answer = userInput == null ? "" : userInput.trim();
+
+
+        log.info(
+                "USER_INPUT answer received. executionPublicId={}, " +
+                        "inputVariable={}, field={}, fieldIndex={}, " +
+                        "required={}, answerLength={}",
+                execution.getPublicId(),
+                inputVariable,
+                fieldName,
+                currentIndex,
+                required,
+                answer.length()
+        );
+
+
+        // Required field validation.
+        if (answer.isBlank()) {
+            if (required) {
+                return buildMultiFieldWaitResult(
+                        execution,
+                        context,
+                        "I did not receive that information. " + question
+                );
+            }
+        } else {
+
+            // Field-specific validation.
+            String validation = String.valueOf(
+                    currentField.getOrDefault("validation", "")
+            );
+
+            if ("INDIAN_MOBILE".equalsIgnoreCase(validation)) {
+
+                String normalizedMobile =
+                        normalizeIndianMobile(answer);
+
+                if (normalizedMobile == null) {
+                    return buildMultiFieldWaitResult(
+                            execution,
+                            context,
+                            "Please provide a valid ten-digit Indian mobile number. "
+                                    + question
+                    );
+                }
+
+                answer = normalizedMobile;
+            }
+
+
+            collectedValues.put(fieldName, answer);
+
+            context.put(
+                    FlowExecutionContextKeys.WAITING_INPUT_VALUES,
+                    collectedValues
+            );
+
+            log.info(
+                    "USER_INPUT field value saved. executionPublicId={}, " +
+                            "field={}, collectedFieldCount={}",
+                    execution.getPublicId(),
+                    fieldName,
+                    collectedValues.size()
+            );
+
+        }
+
+        int nextIndex = currentIndex + 1;
+
+        // More fields remain.
+        if (nextIndex < fields.size()) {
+
+            context.put(
+                    FlowExecutionContextKeys.WAITING_INPUT_INDEX,
+                    nextIndex
+            );
+
+            context.put(
+                    FlowExecutionContextKeys.WAITING_INPUT_VALUES,
+                    collectedValues
+            );
+
+            Map<String, Object> nextField =
+                    (Map<String, Object>) fields.get(nextIndex);
+
+            String nextQuestion = String.valueOf(
+                    nextField.get("question")
+            );
+
+            log.info(
+                    "USER_INPUT field accepted. executionPublicId={}, "
+                            + "field={}, nextIndex={}",
+                    execution.getPublicId(),
+                    fieldName,
+                    nextIndex
+            );
+
+            return buildMultiFieldWaitResult(
+                    execution,
+                    context,
+                    nextQuestion
+            );
+        }
+
+        // All fields collected.
+        context.put(inputVariable, collectedValues);
+
+
+        log.info(
+                "All USER_INPUT fields collected. executionPublicId={}, " +
+                        "inputVariable={}, collectedFields={}",
+                execution.getPublicId(),
+                inputVariable,
+                collectedValues.keySet()
+        );
+
+
+        context.remove(
+                FlowExecutionContextKeys.WAITING_INPUT_FIELDS
+        );
+        context.remove(
+                FlowExecutionContextKeys.WAITING_INPUT_INDEX
+        );
+        context.remove(
+                FlowExecutionContextKeys.WAITING_INPUT_OBJECT
+        );
+        context.remove(
+                FlowExecutionContextKeys.WAITING_INPUT_VALUES
+        );
+
+        log.info(
+                "Multi-field USER_INPUT completed. executionPublicId={}, "
+                        + "inputVariable={}, fieldCount={}",
+                execution.getPublicId(),
+                inputVariable,
+                collectedValues.size()
+        );
+
+        return null;
+    }
+
+    private String normalizeIndianMobile(String mobile) {
+
+        if (mobile == null || mobile.isBlank()) {
+            return null;
+        }
+
+        String value = mobile.trim();
+
+        // Allow common spoken/displayed number formatting.
+        value = value.replaceAll("[\\s()-]", "");
+
+        if (value.startsWith("+91")) {
+            value = value.substring(3);
+        } else if (value.startsWith("91") && value.length() == 12) {
+            value = value.substring(2);
+        }
+
+        // Indian mobile numbers start with 6, 7, 8 or 9.
+        if (!value.matches("[6-9][0-9]{9}")) {
+            return null;
+        }
+
+        return value;
+    }
+
+
+    private FlowExecutionResult buildMultiFieldWaitResult(
+            FlowExecution execution,
+            Map<String, Object> context,
+            String outputText) {
+
+        execution.setStatus(
+                FlowExecutionStatus.WAITING_FOR_INPUT
+        );
+
+        persistContext(
+                execution,
+                context
+        );
+
+        FlowNode currentNode =
+                findCurrentNode(execution);
+
+        return FlowExecutionResult.builder()
+                .executionPublicId(execution.getPublicId())
+                .status(FlowExecutionStatus.WAITING_FOR_INPUT)
+                .currentNodeKey(currentNode.getNodeKey())
+                .currentNodeType(currentNode.getNodeType().name())
+                .outputText(outputText)
+                .action("WAIT_FOR_INPUT")
+                .waitingForInput(true)
+                .waitingForAi(false)
+                .waitingForApi(false)
+                .waitingForTimer(false)
+                .transferred(false)
+                .completed(false)
+                .context(context)
+                .build();
     }
 
     // =========================================================
@@ -710,13 +1240,7 @@ public class FlowExecutionContinuationServiceImpl
             FlowExecutionStatus status) {
 
         return status
-                == FlowExecutionStatus.WAITING_FOR_INPUT
-
-                || status
-                == FlowExecutionStatus.WAITING_FOR_AI
-
-                || status
-                == FlowExecutionStatus.WAITING_FOR_API;
+                == FlowExecutionStatus.WAITING_FOR_INPUT;
     }
 
     private void clearWaitingStatus(
@@ -864,5 +1388,128 @@ public class FlowExecutionContinuationServiceImpl
                 nextNode,
                 context
         );
+    }
+
+    private void storeComplaintFields(
+            Map<String, Object> context,
+            String aiResponse
+    ) {
+        if (aiResponse == null || aiResponse.isBlank()) {
+            return;
+        }
+
+        try {
+            String json = aiResponse.trim();
+
+            // Remove optional Markdown JSON fences.
+            json = json.replaceAll(
+                    "(?s)^```(?:json)?\\s*",
+                    ""
+            ).replaceAll(
+                    "(?s)\\s*```$",
+                    ""
+            ).trim();
+
+            // Handle text surrounding a JSON object.
+            int start = json.indexOf('{');
+            int end = json.lastIndexOf('}');
+
+            if (start < 0 || end <= start) {
+                log.warn(
+                        "AI response does not contain complaint JSON."
+                );
+                return;
+            }
+
+            json = json.substring(start, end + 1);
+
+            JsonNode root = objectMapper.readTree(json);
+
+            // Do not interpret unrelated AI JSON as a complaint.
+            if (!root.has("complaintDepartment")) {
+                return;
+            }
+
+            String department = getJsonText(
+                    root,
+                    "complaintDepartment"
+            );
+
+            String subject = getJsonText(
+                    root,
+                    "complaintSubject"
+            );
+
+            String description = getJsonText(
+                    root,
+                    "complaintDescription"
+            );
+
+            String summary = getJsonText(
+                    root,
+                    "complaintSummary"
+            );
+
+            if (department == null || department.isBlank()) {
+                throw new IllegalArgumentException(
+                        "AI complaintDepartment is missing."
+                );
+            }
+
+            if (subject == null || subject.isBlank()) {
+                throw new IllegalArgumentException(
+                        "AI complaintSubject is missing."
+                );
+            }
+
+            context.put("complaintDepartment", department.trim());
+            context.put("complaintSubject", subject.trim());
+
+            if (description != null && !description.isBlank()) {
+                context.put(
+                        "complaintDescription",
+                        description.trim()
+                );
+            }
+
+            if (summary != null && !summary.isBlank()) {
+                context.put(
+                        "complaintSummary",
+                        summary.trim()
+                );
+            }
+
+            log.info(
+                    "Complaint fields extracted from AI response. department={}, subjectPresent={}, descriptionPresent={}, summaryPresent={}",
+                    department,
+                    subject != null,
+                    description != null,
+                    summary != null
+            );
+
+        } catch (Exception exception) {
+            log.error(
+                    "Failed to parse structured complaint fields from AI response.",
+                    exception
+            );
+
+            throw new IllegalArgumentException(
+                    "AI returned an invalid complaint classification response.",
+                    exception
+            );
+        }
+    }
+
+    private String getJsonText(
+            JsonNode root,
+            String field
+    ) {
+        JsonNode value = root.get(field);
+
+        if (value == null || value.isNull()) {
+            return null;
+        }
+
+        return value.asText();
     }
 }

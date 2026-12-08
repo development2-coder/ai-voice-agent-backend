@@ -14,6 +14,8 @@ public enum FlowNodeType {
 
     CONDITION,
 
+    SWITCH,
+
     API,
 
     WEBHOOK,

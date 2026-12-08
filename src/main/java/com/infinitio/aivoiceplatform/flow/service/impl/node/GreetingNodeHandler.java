@@ -8,6 +8,8 @@ import com.infinitio.aivoiceplatform.flow.dto.response.FlowNodeExecutionResult;
 import com.infinitio.aivoiceplatform.flow.entity.FlowExecution;
 import com.infinitio.aivoiceplatform.flow.entity.FlowNode;
 import com.infinitio.aivoiceplatform.flow.service.FlowContextService;
+import com.infinitio.aivoiceplatform.runtimepersistence.RuntimePersistenceService;
+import com.infinitio.aivoiceplatform.flow.constant.FlowExecutionContextKeys;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -62,6 +64,8 @@ public class GreetingNodeHandler
     private final ObjectMapper objectMapper;
 
     private final FlowContextService flowContextService;
+
+    private final RuntimePersistenceService runtimePersistenceService;
 
     /**
      * {@inheritDoc}
@@ -137,6 +141,28 @@ public class GreetingNodeHandler
                         welcomeMessage,
                         resolvedGreeting
                 );
+
+        String callId = String.valueOf(
+                context.get(FlowExecutionContextKeys.CALL_ID)
+        );
+
+        String language = String.valueOf(
+                context.getOrDefault(
+                        FlowExecutionContextKeys.RESPONSE_LANGUAGE,
+                        context.getOrDefault(
+                                FlowExecutionContextKeys.LANGUAGE,
+                                "en-IN"
+                        )
+                )
+        );
+
+        runtimePersistenceService.saveTranscriptMessage(
+                callId,
+                "ASSISTANT",
+                finalGreeting,
+                language,
+                "FLOW_GREETING"
+        );
 
         /*
          * Store the generated speech text in Flow context.

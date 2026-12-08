@@ -22,6 +22,7 @@ import com.infinitio.aivoiceplatform.auth.service.PasswordResetTokenService;
 import com.infinitio.aivoiceplatform.auth.service.RefreshTokenService;
 import com.infinitio.aivoiceplatform.auth.service.UserSessionService;
 import com.infinitio.aivoiceplatform.auth.validator.AuthValidator;
+import com.infinitio.aivoiceplatform.notification.service.EmailService;
 import com.infinitio.aivoiceplatform.exception.ResourceNotFoundException;
 import com.infinitio.aivoiceplatform.user.entity.User;
 import com.infinitio.aivoiceplatform.user.repository.UserRepository;
@@ -68,6 +69,8 @@ public class AuthServiceImpl implements AuthService {
     private final HttpServletRequest httpServletRequest;
 
     private final PasswordResetTokenService passwordResetTokenService;
+
+    private final EmailService emailService;
 
     /*
      * Access-token expiration comes from application
@@ -379,13 +382,12 @@ public class AuthServiceImpl implements AuthService {
     // FORGOT PASSWORD
     // =========================================================
 
+
     @Override
     public void forgotPassword(
             ForgotPasswordRequest request) {
 
-        log.info(
-                "Forgot password request received."
-        );
+        log.info("Forgot password request received.");
 
         if (request == null
                 || request.getEmail() == null
@@ -394,60 +396,60 @@ public class AuthServiceImpl implements AuthService {
             return;
         }
 
-        String email =
-                request.getEmail()
-                        .trim()
-                        .toLowerCase(
-                                Locale.ROOT
-                        );
+        String email = request.getEmail()
+                .trim()
+                .toLowerCase(Locale.ROOT);
 
-        User user =
-                userRepository
-                        .findByEmailAndIsDeleted(
-                                email,
-                                NOT_DELETED
-                        )
-                        .orElse(null);
+        User user = userRepository
+                .findByEmailAndIsDeleted(
+                        email,
+                        NOT_DELETED
+                )
+                .orElse(null);
 
         /*
-         * Always return the same response to the client.
-         * This prevents user/email enumeration.
+         * Do not reveal whether the email exists
+         * or whether the account is active.
          */
-        if (user == null) {
+        if (user == null
+                || !Integer.valueOf(1)
+                .equals(user.getIsActive())) {
 
             log.info(
-                    "Password reset requested for unknown email."
+                    "Password reset request processed."
             );
 
             return;
         }
 
+        /*
+         * Generate secure token.
+         * Existing implementation stores only its hash.
+         */
         PasswordResetTokenResult tokenResult =
-                passwordResetTokenService.createToken(
-                        user
-                );
-
-        String resetUrl =
-                buildResetUrl(
-                        tokenResult.getRawToken()
-                );
+                passwordResetTokenService.createToken(user);
 
         /*
-         * Do not log the raw token or reset URL.
-         *
-         * Later connect:
-         *
-         * emailService.sendPasswordResetEmail(
-         *      user.getEmail(),
-         *      resetUrl
-         * );
+         * Generate frontend reset URL.
          */
+        String resetUrl = buildResetUrl(
+                tokenResult.getRawToken()
+        );
+
+        /*
+         * Send reset email through centralized EmailService.
+         */
+        emailService.sendPasswordResetEmail(
+                user.getEmail(),
+                resetUrl
+        );
 
         log.info(
-                "Password reset token generated. userPublicId={}",
+                "Password reset email processing completed. userPublicId={}",
                 user.getPublicId()
         );
     }
+
 
 
     // =========================================================

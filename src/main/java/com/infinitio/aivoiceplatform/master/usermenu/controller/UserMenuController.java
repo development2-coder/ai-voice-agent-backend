@@ -8,8 +8,10 @@ import com.infinitio.aivoiceplatform.master.usermenu.dto.request.CreateUserMenuR
 import com.infinitio.aivoiceplatform.master.usermenu.dto.request.UpdateUserMenuRequest;
 import com.infinitio.aivoiceplatform.master.usermenu.dto.response.UserMenuResponse;
 import com.infinitio.aivoiceplatform.master.usermenu.service.UserMenuService;
+import com.infinitio.aivoiceplatform.master.usermenu.dto.request.AssignUserMenusRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.List;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -131,6 +133,39 @@ public class UserMenuController {
     }
 
 
+    /**
+     * Gets all menu assignments for a specific user.
+     */
+    @Operation(
+            summary = "Get User Menus By User Public Id"
+    )
+    @GetMapping("/user/{userPublicId}")
+    @PreAuthorize(
+            "hasPermission(null, 'USER_MENU_VIEW')"
+    )
+    public ResponseEntity<
+            ApiResponse<List<UserMenuResponse>>
+            > getByUserPublicId(
+            @PathVariable String userPublicId) {
+
+        log.info(
+                "REST request to get user menu assignments. userPublicId={}",
+                userPublicId
+        );
+
+        List<UserMenuResponse> response =
+                userMenuService.getByUserPublicId(
+                        userPublicId
+                );
+
+        return ResponseBuilder.success(
+                response,
+                UserMenuMessages.FETCHED
+        );
+    }
+
+
+
     // =========================================================
     // GET ALL
     // =========================================================
@@ -242,6 +277,35 @@ public class UserMenuController {
         return ResponseBuilder.success(
                 null,
                 UserMenuMessages.DEACTIVATED
+        );
+    }
+
+    /**
+     * Replaces the visible menu assignments for a specific user.
+     *
+     * PUT /api/v1/user-menus/user/{userPublicId}
+     */
+    @Operation(summary = "Assign menus to a user")
+    @PutMapping("/user/{userPublicId}")
+    @PreAuthorize("hasPermission(null, 'USER_MENU_UPDATE')")
+    public ResponseEntity<ApiResponse<List<UserMenuResponse>>> assignMenus(
+            @PathVariable String userPublicId,
+            @Valid @RequestBody AssignUserMenusRequest request) {
+
+        log.info(
+                "REST request to assign user menus. userPublicId={}",
+                userPublicId
+        );
+
+        List<UserMenuResponse> response =
+                userMenuService.assignMenus(
+                        userPublicId,
+                        request.menuPublicIds()
+                );
+
+        return ResponseBuilder.success(
+                response,
+                "User menus updated successfully."
         );
     }
 }

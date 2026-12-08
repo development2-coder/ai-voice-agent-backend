@@ -17,7 +17,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.infinitio.aivoiceplatform.call.entity.Call;
+import com.infinitio.aivoiceplatform.call.repository.CallRepository;
+import com.infinitio.aivoiceplatform.flow.constant.FlowExecutionContextKeys;
 
+import java.util.HashMap;
 import java.util.Collections;
 import java.util.Map;
 
@@ -37,6 +41,8 @@ public class CallSessionFlowRuntimeServiceImpl
 
     private final CallSessionRepository
             callSessionRepository;
+
+    private final CallRepository callRepository;
 
     private final CallSessionMapper
             callSessionMapper;
@@ -103,19 +109,66 @@ public class CallSessionFlowRuntimeServiceImpl
             );
         }
 
+        /*
+         * Build trusted telephony context from the persisted Call.
+         * Do not accept provider identifiers from an external Flow context.
+         */
+        Call call = callRepository
+                .findByPublicIdAndIsDeleted(callId, 0)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException(
+                                "Call not found for Flow execution: " + callId
+                        )
+                );
+
+        Map<String, Object> runtimeContext =
+                new HashMap<>(
+                        context == null
+                                ? Collections.emptyMap()
+                                : context
+                );
+
+        if (call.getProvider() == null || call.getProvider().isBlank()) {
+            throw new IllegalStateException(
+                    "Telephony provider is missing for call: " + callId
+            );
+        }
+
+        if (call.getProviderCallId() == null
+                || call.getProviderCallId().isBlank()) {
+            throw new IllegalStateException(
+                    "Provider call ID is missing for call: " + callId
+            );
+        }
+
+        runtimeContext.put(
+                FlowExecutionContextKeys.CALL_ID,
+                call.getPublicId()
+        );
+
+        runtimeContext.put(
+                FlowExecutionContextKeys.TELEPHONY_PROVIDER,
+                call.getProvider()
+        );
+
+        runtimeContext.put(
+                FlowExecutionContextKeys.PROVIDER_CALL_ID,
+                call.getProviderCallId()
+        );
+
+        log.info(
+                "Telephony context prepared for Flow. "
+                        + "callId={}, provider={}, providerCallIdPresent={}",
+                callId,
+                call.getProvider(),
+                true
+        );
+
         StartFlowExecutionRequest request =
                 StartFlowExecutionRequest.builder()
-                        .flowPublicId(
-                                flowPublicId
-                        )
-                        .callPublicId(
-                                callId
-                        )
-                        .context(
-                                context == null
-                                        ? Collections.emptyMap()
-                                        : context
-                        )
+                        .flowPublicId(flowPublicId)
+                        .callPublicId(callId)
+                        .context(runtimeContext)
                         .build();
 
 //
@@ -128,6 +181,17 @@ public class CallSessionFlowRuntimeServiceImpl
                 flowExecutionInitializationService.initialize(
                         request
                 );
+
+        log.info(
+                "Flow execution initialized. "
+                        + "callId={}, requestedFlowPublicId={}, "
+                        + "executionPublicId={}",
+                callId,
+                flowPublicId,
+                initializedExecution == null
+                        ? null
+                        : initializedExecution.getExecutionPublicId()
+        );
 
         if (initializedExecution == null
                 || initializedExecution.getExecutionPublicId() == null
@@ -148,6 +212,23 @@ public class CallSessionFlowRuntimeServiceImpl
         callSessionFlowLinkService.linkExecution(
                 callId,
                 initializedExecution
+        );
+
+        CallSession linkedSession =
+                callSessionRepository.findByCallId(callId)
+                        .orElseThrow(() ->
+                                new ResourceNotFoundException(
+                                        CallSessionMessages.CALL_SESSION_NOT_FOUND
+                                )
+                        );
+
+        log.info(
+                "Flow execution linked to Call Session. "
+                        + "callId={}, expectedExecutionPublicId={}, "
+                        + "storedExecutionPublicId={}",
+                callId,
+                initializedExecution.getExecutionPublicId(),
+                linkedSession.getFlowExecutionPublicId()
         );
 
         /*

@@ -6,7 +6,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
-
+import java.util.List;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import java.util.Optional;
 
 /**
@@ -420,4 +422,95 @@ public interface UserRepository extends JpaRepository<User, Long> {
      * @param isDeleted deletion status
      * @return the user when found inside the specified tenant
      */
+
+
+
+    /**
+     * Finds eligible supervisors for a tenant and department.
+     *
+     * Only active, non-deleted, unlocked SUPERVISOR users
+     * with a valid mobile number are returned.
+     */
+
+    @Query("""
+    SELECT u
+    FROM User u
+    JOIN FETCH u.role r
+    WHERE u.tenant.publicId = :tenantPublicId
+      AND LOWER(TRIM(u.department)) = LOWER(TRIM(:department))
+      AND r.roleCode = :roleCode
+      AND r.isActive = 1
+      AND r.isDeleted = 0
+      AND u.isActive = 1
+      AND u.isDeleted = 0
+      AND u.accountLocked = false
+      AND u.mobileNumber IS NOT NULL
+      AND TRIM(u.mobileNumber) <> ''
+    ORDER BY u.id ASC
+    """)
+    List<User> findEligibleSupervisors(
+            @Param("tenantPublicId") String tenantPublicId,
+            @Param("department") String department,
+            @Param("roleCode") String roleCode
+    );
+
+
+    @Query("""
+    SELECT u
+    FROM User u
+    JOIN FETCH u.role r
+    WHERE u.tenant.publicId = :tenantPublicId
+      AND UPPER(TRIM(u.department)) = UPPER(TRIM(:department))
+      AND r.roleCode = 'SUPERVISOR'
+      AND u.isActive = 1
+      AND u.isDeleted = 0
+      AND u.mobileNumber IS NOT NULL
+      AND TRIM(u.mobileNumber) <> ''
+    ORDER BY u.id ASC
+""")
+    List<User> findEligibleSupervisors(
+            @Param("tenantPublicId") String tenantPublicId,
+            @Param("department") String department
+    );
+
+    @Query("""
+    SELECT DISTINCT TRIM(u.department)
+    FROM User u
+    JOIN u.role r
+    WHERE u.tenant.publicId = :tenantPublicId
+      AND u.department IS NOT NULL
+      AND TRIM(u.department) <> ''
+      AND r.roleCode = 'SUPERVISOR'
+      AND r.isActive = 1
+      AND r.isDeleted = 0
+      AND u.isActive = 1
+      AND u.isDeleted = 0
+      AND u.accountLocked = false
+      AND u.mobileNumber IS NOT NULL
+      AND TRIM(u.mobileNumber) <> ''
+    ORDER BY TRIM(u.department)
+    """)
+    List<String> findAvailableSupervisorDepartments(
+            @Param("tenantPublicId") String tenantPublicId
+    );
+
+    @EntityGraph(attributePaths = {"role", "tenant"})
+    List<User> findByTenant_IdAndRole_RoleCodeAndIsActiveAndIsDeleted(
+            Long tenantId,
+            String roleCode,
+            Integer isActive,
+            Integer isDeleted
+    );
+
+    /**
+     * Fetch active, non-deleted Admin users.
+     *
+     * Used by Super Admin when assigning AI providers.
+     */
+    @EntityGraph(attributePaths = {"role"})
+    List<User> findByRole_RoleCodeAndIsActiveAndIsDeletedOrderByFullNameAsc(
+            String roleCode,
+            Integer isActive,
+            Integer isDeleted
+    );
 }

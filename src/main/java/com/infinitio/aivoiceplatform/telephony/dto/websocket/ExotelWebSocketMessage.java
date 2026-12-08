@@ -1,5 +1,7 @@
+
 package com.infinitio.aivoiceplatform.telephony.dto.websocket;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import lombok.Getter;
@@ -10,8 +12,8 @@ import lombok.Setter;
  * Represents an incoming or outgoing Exotel WebSocket message.
  *
  * <p>
- * The DTO represents the provider-specific WebSocket protocol and
- * is intentionally kept inside the telephony module.
+ * Unknown provider fields are ignored to maintain compatibility
+ * with additional fields in Exotel WebSocket events.
  * </p>
  *
  * @author Infinitio Digital
@@ -20,6 +22,7 @@ import lombok.Setter;
 @Getter
 @Setter
 @NoArgsConstructor
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class ExotelWebSocketMessage {
 
     /**
@@ -70,6 +73,7 @@ public class ExotelWebSocketMessage {
     @Getter
     @Setter
     @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ExotelStartMessage {
 
         /**
@@ -77,6 +81,12 @@ public class ExotelWebSocketMessage {
          */
         @JsonProperty("stream_sid")
         private String streamSid;
+
+        /**
+         * Exotel leg identifier.
+         */
+        @JsonProperty("leg_sid")
+        private String legSid;
 
         /**
          * Exotel call identifier.
@@ -119,6 +129,7 @@ public class ExotelWebSocketMessage {
     @Getter
     @Setter
     @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ExotelMediaMessage {
 
         /**
@@ -143,6 +154,7 @@ public class ExotelWebSocketMessage {
     @Getter
     @Setter
     @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ExotelDtmfMessage {
 
         /**
@@ -162,6 +174,7 @@ public class ExotelWebSocketMessage {
     @Getter
     @Setter
     @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ExotelStopMessage {
 
         /**
@@ -188,6 +201,7 @@ public class ExotelWebSocketMessage {
     @Getter
     @Setter
     @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ExotelMarkMessage {
 
         /**
@@ -202,6 +216,7 @@ public class ExotelWebSocketMessage {
     @Getter
     @Setter
     @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ExotelMediaFormat {
 
         /**
@@ -216,15 +231,7 @@ public class ExotelWebSocketMessage {
         private Integer sampleRate;
 
         /**
-         * Audio bitrate.
-         */
-        /**
          * Audio bit rate reported by Exotel.
-         *
-         * <p>
-         * Exotel may return values such as {@code 128kbps},
-         * therefore this value is represented as text.
-         * </p>
          */
         @JsonProperty("bit_rate")
         private String bitRate;

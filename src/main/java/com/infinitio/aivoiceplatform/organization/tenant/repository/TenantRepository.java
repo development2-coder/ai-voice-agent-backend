@@ -3,7 +3,8 @@ package com.infinitio.aivoiceplatform.organization.tenant.repository;
 import com.infinitio.aivoiceplatform.organization.tenant.entity.Tenant;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
-
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import java.util.Optional;
 
 /**
@@ -33,6 +34,11 @@ public interface TenantRepository
             Integer isDeleted
     );
 
+    long countByTenantNameIgnoreCaseAndIsDeleted(
+            String tenantName,
+            Integer isDeleted
+    );
+
     boolean existsBySubdomainAndIsDeleted(
             String subdomain,
             Integer isDeleted
@@ -41,5 +47,11 @@ public interface TenantRepository
     Optional<Tenant> findBySubdomainAndIsDeleted(
             String subdomain,
             Integer isDeleted
+    );
+
+    Page<Tenant> findByOrganization_IdAndIsDeleted(
+            Long organizationId,
+            Integer isDeleted,
+            Pageable pageable
     );
 }

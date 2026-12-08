@@ -2,7 +2,8 @@ package com.infinitio.aivoiceplatform.exception;
 
 import java.time.LocalDateTime;
 import java.util.List;
-
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -145,6 +146,70 @@ public class GlobalExceptionHandler {
 
         return ResponseEntity
                 .status(HttpStatus.BAD_REQUEST)
+                .body(response);
+    }
+
+
+    /**
+     * Handles authorization failures from method-level security.
+     *
+     * @param exception authorization denial
+     * @param request HTTP request
+     * @return standardized forbidden response
+     */
+    @ExceptionHandler(AuthorizationDeniedException.class)
+    public ResponseEntity<ErrorResponse> handleAuthorizationDenied(
+            AuthorizationDeniedException exception,
+            HttpServletRequest request) {
+
+        log.warn(
+                "Authorization denied. method={}, path={}, message={}",
+                request.getMethod(),
+                request.getRequestURI(),
+                exception.getMessage()
+        );
+
+        ErrorResponse response = buildErrorResponse(
+                HttpStatus.FORBIDDEN,
+                ErrorCode.FORBIDDEN,
+                "You do not have permission to perform this action.",
+                request.getRequestURI(),
+                null
+        );
+
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(response);
+    }
+
+    /**
+     * Handles access-denied exceptions.
+     *
+     * @param exception access-denied exception
+     * @param request HTTP request
+     * @return standardized forbidden response
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ErrorResponse> handleAccessDenied(
+            AccessDeniedException exception,
+            HttpServletRequest request) {
+
+        log.warn(
+                "Access denied. method={}, path={}",
+                request.getMethod(),
+                request.getRequestURI()
+        );
+
+        ErrorResponse response = buildErrorResponse(
+                HttpStatus.FORBIDDEN,
+                ErrorCode.FORBIDDEN,
+                "You do not have permission to perform this action.",
+                request.getRequestURI(),
+                null
+        );
+
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
                 .body(response);
     }
 

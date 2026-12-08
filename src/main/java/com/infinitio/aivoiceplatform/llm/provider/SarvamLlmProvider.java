@@ -57,17 +57,26 @@ public class SarvamLlmProvider implements LlmProvider {
     @Override
     public boolean isAvailable() {
 
+        /*
+         * The model is now resolved dynamically from the Agent
+         * Configuration and provider model registry.
+         *
+         * Therefore, only the endpoint and API key are required
+         * in the static Sarvam runtime configuration.
+         */
         boolean available =
                 llmProperties.getEndpoint() != null
                         && !llmProperties.getEndpoint().isBlank()
                         && llmProperties.getApiKey() != null
-                        && !llmProperties.getApiKey().isBlank()
-                        && llmProperties.getModel() != null
-                        && !llmProperties.getModel().isBlank();
+                        && !llmProperties.getApiKey().isBlank();
 
         log.debug(
-                "Sarvam LLM provider availability checked. available={}",
-                available
+                "Sarvam LLM provider availability checked. available={}, endpointConfigured={}, apiKeyConfigured={}",
+                available,
+                llmProperties.getEndpoint() != null
+                        && !llmProperties.getEndpoint().isBlank(),
+                llmProperties.getApiKey() != null
+                        && !llmProperties.getApiKey().isBlank()
         );
 
         return available;
@@ -90,7 +99,9 @@ public class SarvamLlmProvider implements LlmProvider {
                 request.getMessages() == null
                         ? 0
                         : request.getMessages().size(),
-                llmProperties.getModel()
+                request.getModel() != null
+                        ? request.getModel()
+                        : llmProperties.getModel()
         );
 
         try {
@@ -187,8 +198,7 @@ public class SarvamLlmProvider implements LlmProvider {
 
         return SarvamChatRequest.builder()
                 .model(
-                        llmProperties
-                                .getModel()
+                        resolveModel(request)
                 )
                 .messages(messages)
                 .temperature(
@@ -210,6 +220,41 @@ public class SarvamLlmProvider implements LlmProvider {
                         )
                 )
                 .build();
+    }
+
+    /**
+     * Resolves the model selected for the current Agent.
+     *
+     * <p>
+     * The database-selected model takes priority. The old
+     * application configuration is retained as a fallback
+     * for backward compatibility with existing callers.
+     * </p>
+     *
+     * @param request runtime LLM request
+     * @return selected model identifier
+     */
+    private String resolveModel(
+            LlmGenerationRequestDto request) {
+
+        if (request.getModel() != null
+                && !request.getModel().isBlank()) {
+
+            log.debug(
+                    "Using Agent-configured Sarvam model. callId={}, model={}",
+                    request.getCallId(),
+                    request.getModel()
+            );
+
+            return request.getModel();
+        }
+
+        log.warn(
+                "No model was resolved by the runtime. Falling back to legacy Sarvam model configuration. callId={}",
+                request.getCallId()
+        );
+
+        return llmProperties.getModel();
     }
 
     /**

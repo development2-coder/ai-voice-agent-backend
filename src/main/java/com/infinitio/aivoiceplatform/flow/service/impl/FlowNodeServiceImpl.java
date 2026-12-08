@@ -222,6 +222,127 @@ public class FlowNodeServiceImpl
         );
     }
 
+
+    /**
+     * Persists a node received from a complete workspace save.
+     *
+     * Reuses an existing database record when the same node key
+     * already exists in the Flow, including soft-deleted records.
+     */
+    @Override
+    public FlowNodeResponse saveWorkspaceNode(
+            AddFlowNodeRequest request) {
+
+        log.info(
+                "Saving workspace Flow node. flowPublicId={}, nodeKey={}, nodeType={}",
+                request.getFlowPublicId(),
+                request.getNodeKey(),
+                request.getNodeType()
+        );
+
+        Flow flow =
+                flowValidator.validateAndGet(
+                        request.getFlowPublicId()
+                );
+
+        tenantAccessService.validateFlowAccess(flow);
+
+        /*
+         * Find existing node regardless of deletion status.
+         */
+        FlowNode existingNode =
+                nodeRepository
+                        .findByFlowIdAndNodeKey(
+                                flow.getId(),
+                                request.getNodeKey()
+                        )
+                        .orElse(null);
+
+        /*
+         * No existing node: create a genuinely new node.
+         */
+        if (existingNode == null) {
+            return addNode(request);
+        }
+
+        /*
+         * Ensure the existing node belongs to the same Flow.
+         */
+        if (!existingNode.getFlow().getId().equals(flow.getId())) {
+            throw new ResourceNotFoundException(
+                    FlowMessages.NODE_NOT_FOUND
+            );
+        }
+
+        /*
+         * Build update request using the existing public ID.
+         */
+        UpdateFlowNodeRequest updateRequest =
+                UpdateFlowNodeRequest.builder()
+                        .publicId(existingNode.getPublicId())
+                        .nodeKey(request.getNodeKey())
+                        .name(request.getName())
+                        .nodeType(request.getNodeType())
+                        .configuration(request.getConfiguration())
+                        .positionX(request.getPositionX())
+                        .positionY(request.getPositionY())
+                        .build();
+
+        /*
+         * Preserve existing node type validation.
+         */
+        validateNodeTypeChange(
+                existingNode,
+                updateRequest
+        );
+
+        /*
+         * Update existing node configuration and properties.
+         */
+        nodeMapper.updateEntity(
+                updateRequest,
+                existingNode
+        );
+
+        /*
+         * Restore soft-deleted node if necessary.
+         */
+        if (Integer.valueOf(DELETED).equals(
+                existingNode.getIsDeleted())) {
+
+            existingNode.setIsDeleted(NOT_DELETED);
+            existingNode.setIsActive(1);
+            existingNode.setDeletedAt(null);
+
+            log.info(
+                    "Restored soft-deleted Flow node. flowPublicId={}, nodeKey={}, nodePublicId={}",
+                    flow.getPublicId(),
+                    existingNode.getNodeKey(),
+                    existingNode.getPublicId()
+            );
+        }
+
+        existingNode.setPositionX(request.getPositionX());
+        existingNode.setPositionY(request.getPositionY());
+
+        existingNode.setUpdatedBy(
+                tenantAccessService.getCurrentUserId()
+        );
+
+        FlowNode saved =
+                nodeRepository.save(existingNode);
+
+        log.info(
+                "Workspace Flow node saved. flowPublicId={}, nodePublicId={}, nodeKey={}, isDeleted={}",
+                flow.getPublicId(),
+                saved.getPublicId(),
+                saved.getNodeKey(),
+                saved.getIsDeleted()
+        );
+
+        return nodeMapper.toResponse(saved);
+    }
+
     /**
      * {@inheritDoc}
      */
@@ -366,16 +487,24 @@ public class FlowNodeServiceImpl
      * @param flow Flow
      * @param nodeKey node key
      */
+    /**
+     * Validates node-key uniqueness.
+     *
+     * The database unique constraint includes soft-deleted rows,
+     * so duplicate detection must also include them.
+     *
+     * @param flow Flow
+     * @param nodeKey node key
+     */
     private void validateDuplicateNodeKey(
             Flow flow,
             String nodeKey) {
 
         boolean exists =
                 nodeRepository
-                        .existsByFlowIdAndNodeKeyAndIsDeleted(
+                        .existsByFlowIdAndNodeKey(
                                 flow.getId(),
-                                nodeKey,
-                                NOT_DELETED
+                                nodeKey
                         );
 
         if (!exists) {
@@ -383,8 +512,7 @@ public class FlowNodeServiceImpl
         }
 
         log.warn(
-                "Duplicate Flow node key rejected. " +
-                        "flowPublicId={}, nodeKey={}",
+                "Duplicate Flow node key rejected. flowPublicId={}, nodeKey={}",
                 flow.getPublicId(),
                 nodeKey
         );

@@ -32,9 +32,9 @@ public class CopyAgentRequest {
     /**
      * Agent code for the copied Agent.
      */
-    @NotBlank(message = "Agent code is required.")
-    @Size(max = AgentConstants.AGENT_CODE_MAX_LENGTH)
-    private String agentCode;
+//    @NotBlank(message = "Agent code is required.")
+//    @Size(max = AgentConstants.AGENT_CODE_MAX_LENGTH)
+//    private String agentCode;
 
     /**
      * Agent name for the copied Agent.

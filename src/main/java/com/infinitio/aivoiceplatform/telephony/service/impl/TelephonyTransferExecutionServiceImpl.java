@@ -9,7 +9,9 @@ import com.infinitio.aivoiceplatform.telephony.provider.TelephonyProvider;
 import com.infinitio.aivoiceplatform.telephony.provider.TelephonyProviderRegistry;
 import com.infinitio.aivoiceplatform.telephony.service.TelephonyMediaSessionService;
 import com.infinitio.aivoiceplatform.telephony.service.TelephonyTransferExecutionService;
-
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import com.infinitio.aivoiceplatform.telephony.service.ExotelBridgeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -51,6 +53,8 @@ public class TelephonyTransferExecutionServiceImpl
 
     private final CallSessionUpdateService
             callSessionUpdateService;
+
+    private final ExotelBridgeService exotelBridgeService;
 
     /**
      * {@inheritDoc}
@@ -99,6 +103,30 @@ public class TelephonyTransferExecutionServiceImpl
                 request.getDestination()
         );
 
+
+        String transferMode = normalizeTransferMode(
+                request.getTransferMode());
+
+        String fallbackStrategy = normalizeFallbackStrategy(
+                request.getFallbackStrategy());
+
+        String fallbackDestination = "HANGUP".equals(fallbackStrategy)
+                ? null
+                : request.getFallbackDestination();
+
+        if ("DEPARTMENT".equals(fallbackStrategy)
+                && (fallbackDestination == null
+                || fallbackDestination.isBlank())) {
+            throw new IllegalArgumentException(
+                    "Fallback destination is required for DEPARTMENT fallback.");
+        }
+
+        call.setTransferMode(transferMode);
+        call.setTransferFallbackStrategy(fallbackStrategy);
+        call.setTransferFallbackDestination(fallbackDestination);
+        call.setTransferFallbackMessage(request.getFallbackMessage());
+
+
         Call savedCall =
                 callRepository.save(
                         call
@@ -122,50 +150,191 @@ public class TelephonyTransferExecutionServiceImpl
                 savedCall.getPublicId()
         );
 
-        /*
-         * ---------------------------------------------------------
-         * CLOSE ACTIVE MEDIA SESSION
-         * ---------------------------------------------------------
-         *
-         * Closing the active Exotel media stream allows Exotel
-         * to continue with the next configured application step.
-         */
-        telephonyMediaSessionService.closeSession(
-                providerCode,
-                request.getProviderCallId(),
-                "CALL_TRANSFER"
-        );
 
-        log.info(
-                "Telephony media session close requested for transfer. "
-                        + "provider={}, providerCallId={}",
-                providerCode,
-                request.getProviderCallId()
-        );
+        String applicationCallId = savedCall.getPublicId();
 
-        /*
-         * ---------------------------------------------------------
-         * PROVIDER-SPECIFIC EXECUTION
-         * ---------------------------------------------------------
-         */
         TelephonyProvider provider =
-                telephonyProviderRegistry.getProvider(
-                        providerCode
-                );
+                telephonyProviderRegistry.getProvider(providerCode);
 
-        provider.transferCall(
-                request
+// Close the WebSocket only after the database transaction commits.
+
+        TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+
+                    @Override
+                    public void afterCommit() {
+
+                        try {
+
+                            String transferMode =
+                                    normalizeTransferMode(
+                                            request.getTransferMode()
+                                    );
+
+                            // =========================================
+                            // WARM TRANSFER
+                            // =========================================
+
+                            if ("WARM".equalsIgnoreCase(transferMode)) {
+
+                                if (!"EXOTEL".equalsIgnoreCase(providerCode)) {
+                                    throw new IllegalStateException(
+                                            "Warm bridge transfer is currently "
+                                                    + "supported only for Exotel."
+                                    );
+                                }
+
+                                log.info(
+                                        "Starting supervisor-first warm transfer. "
+                                                + "provider={}, applicationCallId={}, "
+                                                + "providerCallId={}",
+                                        providerCode,
+                                        applicationCallId,
+                                        request.getProviderCallId()
+                                );
+
+                                /*
+                                 * IMPORTANT:
+                                 * Do not close the customer's AI WebSocket here.
+                                 * Customer must remain connected to AI while
+                                 * supervisor is being called and briefed.
+                                 */
+                                exotelBridgeService.startWarmTransfer(
+                                        request.getProviderCallId()
+                                );
+
+                                return;
+                            }
+
+                            // =========================================
+                            // DIRECT TRANSFER
+                            // =========================================
+
+                            log.info(
+                                    "Executing direct transfer. provider={}, "
+                                            + "applicationCallId={}, providerCallId={}",
+                                    providerCode,
+                                    applicationCallId,
+                                    request.getProviderCallId()
+                            );
+
+                            telephonyMediaSessionService.closeSession(
+                                    providerCode,
+                                    applicationCallId,
+                                    "CALL_TRANSFER"
+                            );
+
+                            log.info(
+                                    "Transfer WebSocket closed after transaction commit. "
+                                            + "provider={}, applicationCallId={}, "
+                                            + "providerCallId={}",
+                                    providerCode,
+                                    applicationCallId,
+                                    request.getProviderCallId()
+                            );
+
+                            provider.transferCall(request);
+
+                            log.info(
+                                    "Direct transfer execution completed. "
+                                            + "provider={}, providerCallId={}, "
+                                            + "destination={}",
+                                    providerCode,
+                                    request.getProviderCallId(),
+                                    request.getDestination()
+                            );
+
+                        } catch (Exception exception) {
+
+                            log.error(
+                                    "Post-commit transfer execution failed. "
+                                            + "provider={}, applicationCallId={}, "
+                                            + "providerCallId={}",
+                                    providerCode,
+                                    applicationCallId,
+                                    request.getProviderCallId(),
+                                    exception
+                            );
+                        }
+                    }
+                }
         );
 
-        log.info(
-                "Application-side transfer execution completed. "
-                        + "provider={}, providerCallId={}, "
-                        + "destination={}",
-                providerCode,
-                request.getProviderCallId(),
-                request.getDestination()
-        );
+
+//        /*
+//         * ---------------------------------------------------------
+//         * CLOSE ACTIVE MEDIA SESSION
+//         * ---------------------------------------------------------
+//         *
+//         * Closing the active Exotel media stream allows Exotel
+//         * to continue with the next configured application step.
+//         */
+//        telephonyMediaSessionService.closeSession(
+//                providerCode,
+//                request.getProviderCallId(),
+//                "CALL_TRANSFER"
+//        );
+//
+//        log.info(
+//                "Telephony media session close requested for transfer. "
+//                        + "provider={}, providerCallId={}",
+//                providerCode,
+//                request.getProviderCallId()
+//        );
+//
+//        /*
+//         * ---------------------------------------------------------
+//         * PROVIDER-SPECIFIC EXECUTION
+//         * ---------------------------------------------------------
+//         */
+////        TelephonyProvider provider =
+////                telephonyProviderRegistry.getProvider(
+////                        providerCode
+////                );
+//
+//        provider.transferCall(
+//                request
+//        );
+//
+//        log.info(
+//                "Application-side transfer execution completed. "
+//                        + "provider={}, providerCallId={}, "
+//                        + "destination={}",
+//                providerCode,
+//                request.getProviderCallId(),
+//                request.getDestination()
+//        );
     }
+
+
+
+    private String normalizeTransferMode(String value) {
+        String mode = value == null || value.isBlank()
+                ? "DIRECT"
+                : value.trim().toUpperCase();
+
+        if (!"DIRECT".equals(mode) && !"WARM".equals(mode)) {
+            throw new IllegalArgumentException(
+                    "Unsupported transfer mode: " + mode);
+        }
+
+        return mode;
+    }
+
+    private String normalizeFallbackStrategy(String value) {
+        String strategy = value == null || value.isBlank()
+                ? "AI"
+                : value.trim().toUpperCase();
+
+        if (!"AI".equals(strategy) && !"DEPARTMENT".equals(strategy)
+                && !"HANGUP".equals(strategy)) {
+            throw new IllegalArgumentException(
+                    "Unsupported fallback strategy: " + strategy);
+        }
+
+        return strategy;
+    }
+
 
     /**
      * Finds the application Call using the provider call identifier.
@@ -270,12 +439,16 @@ public class TelephonyTransferExecutionServiceImpl
             );
         }
 
-        if (request.getDestination() == null
-                || request.getDestination().isBlank()) {
-
+        String mode = normalizeTransferMode(request.getTransferMode());
+        if ("DIRECT".equals(mode)
+                && (request.getDestination() == null || request.getDestination().isBlank())) {
             throw new IllegalArgumentException(
-                    "Transfer destination is required."
-            );
+                    "Transfer destination is required for DIRECT transfer.");
+        }
+        if ("WARM".equals(mode)
+                && !"HANGUP".equals(normalizeFallbackStrategy(request.getFallbackStrategy()))) {
+            throw new IllegalArgumentException(
+                    "WARM transfer requires HANGUP fallback in this configuration.");
         }
     }
 }

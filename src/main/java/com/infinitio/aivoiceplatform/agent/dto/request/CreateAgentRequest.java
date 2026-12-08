@@ -24,9 +24,9 @@ public class CreateAgentRequest {
     @NotBlank(message = "Tenant is required.")
     private String tenantPublicId;
 
-    @NotBlank(message = "Agent code is required.")
-    @Size(max = AgentConstants.AGENT_CODE_MAX_LENGTH)
-    private String agentCode;
+//    @NotBlank(message = "Agent code is required.")
+//    @Size(max = AgentConstants.AGENT_CODE_MAX_LENGTH)
+//    private String agentCode;
 
     @NotBlank(message = "Agent name is required.")
     @Size(max = AgentConstants.AGENT_NAME_MAX_LENGTH)

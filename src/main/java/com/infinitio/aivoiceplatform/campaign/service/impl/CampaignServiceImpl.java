@@ -338,6 +338,50 @@ public class CampaignServiceImpl implements CampaignService {
     }
 
 
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<CampaignResponse> getByTenantPublicId(
+            String tenantPublicId) {
+
+        tenantAccessService.validateSuperAdminAccess();
+
+        if (tenantPublicId == null || tenantPublicId.isBlank()) {
+            throw new BadRequestException(
+                    "Tenant public ID is required."
+            );
+        }
+
+        List<Campaign> campaigns =
+                campaignRepository.findByAgent_Tenant_PublicIdAndIsDeleted(
+                        tenantPublicId.trim(),
+                        NOT_DELETED
+                );
+
+        List<CampaignResponse> content = campaigns.stream()
+                .map(campaign ->
+                        buildCampaignResponse(
+                                campaign,
+                                campaignMapper.toResponse(campaign)
+                        )
+                )
+                .toList();
+
+        int totalElements = content.size();
+
+        return PageResponse
+                .<CampaignResponse>builder()
+                .content(content)
+                .pageNumber(0)
+                .pageSize(totalElements)
+                .totalPages(totalElements == 0 ? 0 : 1)
+                .totalElements(totalElements)
+                .first(true)
+                .last(true)
+                .build();
+    }
+
+
+
     // =========================================================
     // DELETE
     // =========================================================

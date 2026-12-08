@@ -33,7 +33,7 @@ import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-
+import com.infinitio.aivoiceplatform.common.util.GeneratedCodeUtil;
 /**
  * Implementation of the complete Agent copy operation.
  *
@@ -85,10 +85,10 @@ public class AgentCopyServiceImpl
             CopyAgentRequest request) {
 
         log.info(
-                "Copying Agent. sourcePublicId={}, targetAgentCode={}",
+                "Copying Agent. sourcePublicId={}, targetAgentName={}",
                 publicId,
                 request != null
-                        ? request.getAgentCode()
+                        ? request.getAgentName()
                         : null
         );
 
@@ -116,11 +116,6 @@ public class AgentCopyServiceImpl
                                 sourceAgent
                                         .getTenant()
                                         .getPublicId()
-                        )
-                        .agentCode(
-                                request
-                                        .getAgentCode()
-                                        .trim()
                         )
                         .agentName(
                                 request
@@ -186,10 +181,41 @@ public class AgentCopyServiceImpl
                 NOT_DELETED
         );
 
+        /*
+         * Assign a temporary unique code before saving.
+         */
+        copiedAgent.setAgentCode(
+                GeneratedCodeUtil.generateTemporaryCode("TMP")
+        );
+
         Agent savedAgent =
-                agentRepository.save(
+                agentRepository.saveAndFlush(
                         copiedAgent
                 );
+
+        /*
+         * Generate a new final code for the copied Agent.
+         * The copied Agent must have its own database ID.
+         */
+        String generatedAgentCode =
+                GeneratedCodeUtil.generateAgentCode(
+                        savedAgent.getTenant().getTenantName(),
+                        savedAgent.getId()
+                );
+
+        savedAgent.setAgentCode(
+                generatedAgentCode
+        );
+
+        savedAgent =
+                agentRepository.save(
+                        savedAgent
+                );
+
+        log.info(
+                "Generated code for copied Agent : {}",
+                generatedAgentCode
+        );
 
         /*
          * Copy all related Agent data.

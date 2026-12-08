@@ -40,6 +40,9 @@ public class InboundExotelWebSocketConfig
     private final InboundExotelWebSocketHandler
             inboundExotelWebSocketHandler;
 
+    private final InboundExotelWebSocketAuthInterceptor
+            inboundExotelWebSocketAuthInterceptor;
+
     /**
      * Registers the inbound Exotel WebSocket endpoint.
      *
@@ -77,14 +80,21 @@ public class InboundExotelWebSocketConfig
         registry.addHandler(
                 inboundExotelWebSocketHandler,
                 websocketPath
+        ).addInterceptors(
+                inboundExotelWebSocketAuthInterceptor
         );
 
         log.info(
-                "Inbound Exotel WebSocket endpoint registered. " +
-                        "path={}, provider={}",
+                "Inbound Exotel WebSocket endpoint registered. "
+                        + "enabled={}, path={}, publicUrlConfigured={}, "
+                        + "provider={}",
+                inboundTelephonyProperties.getEnabled(),
                 websocketPath,
-                inboundTelephonyProperties
-                        .getProvider()
+                inboundTelephonyProperties.getWebsocketUrl() != null
+                        && !inboundTelephonyProperties
+                        .getWebsocketUrl()
+                        .isBlank(),
+                inboundTelephonyProperties.getProvider()
         );
     }
 }

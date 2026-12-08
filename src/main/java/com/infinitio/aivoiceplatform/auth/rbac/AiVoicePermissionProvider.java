@@ -56,6 +56,22 @@ public class AiVoicePermissionProvider implements PermissionProvider {
 
         String normalizedPermissionCode = permissionCode.trim();
 
+        log.debug(
+                "Evaluating permission. userId={}, roleCode={}, permissionCode={}",
+                userPrincipal.getUser().getId(),
+                roleCode,
+                normalizedPermissionCode
+        );
+
+        /*
+         * SUPER_ADMIN uses its explicitly configured role permissions.
+         * Preserve access to the permission-management APIs so SUPER_ADMIN
+         * can recover and manage role assignments.
+         */
+        /*
+         * SUPER_ADMIN has unrestricted access to all application permissions.
+         * This bypass must happen before any database permission lookup.
+         */
         if (RoleConstants.SUPER_ADMIN.equalsIgnoreCase(roleCode)) {
             return true;
         }

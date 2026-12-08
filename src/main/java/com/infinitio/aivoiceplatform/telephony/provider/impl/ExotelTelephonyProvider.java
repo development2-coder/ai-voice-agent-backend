@@ -7,11 +7,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import java.util.*;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -30,7 +26,11 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
-
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infinitio.aivoiceplatform.telephony.config.ExotelProperties;
@@ -42,6 +42,8 @@ import com.infinitio.aivoiceplatform.telephony.provider.TelephonyProvider;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+
+import static org.apache.commons.lang3.StringUtils.firstNonBlank;
 
 /**
  * Exotel implementation of the telephony provider.
@@ -84,6 +86,9 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
     private static final String FIELD_STATUS = "Status";
     private static final String FIELD_RECORDING_URL = "RecordingUrl";
     private static final String FIELD_RECORDING_DURATION = "RecordingDuration";
+    private static final String FIELD_DURATION = "Duration";
+    private static final String FIELD_ON_CALL_DURATION = "OnCallDuration";
+    private static final String FIELD_END_TIME = "EndTime";
     private static final String FIELD_RECORD = "Record";
     private static final String FIELD_RECORDING_CHANNELS = "RecordingChannels";
     //private static final String FIELD_STATUS_CALLBACK = "StatusCallback";
@@ -94,7 +99,7 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
     private static final String FIELD_STREAM_TYPE = "StreamType";
     //private static final String FIELD_RECORD = "Record";
     //private static final String FIELD_RECORDING_CHANNELS =
-            //"RecordingChannels";
+    //"RecordingChannels";
     private static final String FIELD_TIME_LIMIT = "TimeLimit";
 
     private static final String FIELD_STATUS_CALLBACK_EVENTS =
@@ -513,14 +518,19 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
          */
         formData.add(
                 FIELD_STATUS_CALLBACK_EVENTS,
+                "answered"
+        );
+
+        formData.add(
+                FIELD_STATUS_CALLBACK_EVENTS,
                 "terminal"
         );
 
         log.info(
-                "Exotel status callback configured. " +
-                        "callbackUrl={}, callbackEvents={}",
+                "Exotel status callback configured. "
+                        + "callbackUrl={}, callbackEvents={}",
                 callbackUrl,
-                "terminal"
+                formData.get(FIELD_STATUS_CALLBACK_EVENTS)
         );
     }
 
@@ -1163,18 +1173,15 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
             );
         }
 
-        if (request.getDestination() == null
-                || request.getDestination().isBlank()) {
-
-            log.error(
-                    "Cannot execute Exotel transfer because "
-                            + "destination is missing. providerCallId={}",
-                    request.getProviderCallId()
-            );
-
-            throw new IllegalArgumentException(
-                    "Transfer destination is required."
-            );
+        if (request.getDestination() == null || request.getDestination().isBlank()) {
+            if (!"WARM".equalsIgnoreCase(request.getTransferMode())
+                    || !"HANGUP".equalsIgnoreCase(request.getFallbackStrategy())) {
+                throw new IllegalArgumentException(
+                        "Destination is required unless WARM transfer uses HANGUP fallback.");
+            }
+            log.warn("No supervisor destination assigned; Connect will enter its no-dial branch. providerCallId={}",
+                    request.getProviderCallId());
+            return;
         }
 
         log.info(
@@ -1217,68 +1224,90 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
      * @param request hangup request
      */
     @Override
-    public void hangupCall(
-            HangupCallRequestDto request) {
+    public void hangupCall(HangupCallRequestDto request) {
 
         validateHangupRequest(request);
         validateHangupApiConfiguration();
 
-        String callSid =
-                request.getProviderCallId();
+        String callSid = request.getProviderCallId();
 
         log.info(
-                "Starting Exotel call hangup. callId={}",
+                "Starting Exotel call hangup. callSid={}",
                 callSid
         );
 
-        List<String> legSids =
-                getCallLegSids(
-                        callSid
+        List<String> legSids = getCallLegSids(callSid);
+
+        /*
+         * No legs does not necessarily mean the call is disconnected.
+         * Verify the parent call status before deciding.
+         */
+        if (legSids == null || legSids.isEmpty()) {
+
+            NormalizedCallEventDto details = getCallDetails(callSid);
+
+            String status = details != null
+                    ? details.getEvent()
+                    : null;
+
+            if (isTerminalProviderEvent(status)) {
+
+                log.info(
+                        "Exotel call is already terminated. "
+                                + "callSid={}, status={}",
+                        callSid,
+                        status
                 );
 
-        if (legSids == null
-                || legSids.isEmpty()) {
+                return;
+            }
 
             log.warn(
-                    "No Exotel call legs found. "
-                            + "callId={}",
-                    callSid
+                    "No Exotel call legs returned and call is not "
+                            + "confirmed terminal. callSid={}, status={}",
+                    callSid,
+                    status
             );
 
-            return;
+            throw new IllegalStateException(
+                    "No active Exotel call legs were returned and "
+                            + "provider status is not terminal."
+            );
         }
 
         int successfulHangups = 0;
 
-        for (String legSid : legSids) {
+        List<String> failedLegs = new ArrayList<>();
 
-            if (legSid == null
-                    || legSid.isBlank()) {
+        /*
+         * Avoid duplicate leg requests.
+         */
+        for (String legSid : new LinkedHashSet<>(legSids)) {
 
+            if (legSid == null || legSid.isBlank()) {
                 continue;
             }
 
             try {
 
-                hangupExotelLeg(
-                        callSid,
-                        legSid
-                );
+                hangupExotelLeg(callSid, legSid);
 
                 successfulHangups++;
 
                 log.info(
-                        "Exotel call leg hangup successful. "
-                                + "callId={}, legId={}",
+                        "Exotel call leg hangup request accepted. "
+                                + "callSid={}, legSid={}",
                         callSid,
                         legSid
                 );
 
-            } catch (Exception exception) {
+            } catch (RuntimeException exception) {
+
+                failedLegs.add(legSid);
 
                 log.error(
-                        "Failed to hang up Exotel call leg. "
-                                + "callId={}, legId={}",
+                        "Exotel call leg hangup failed. "
+                                + "callSid={}, legSid={}",
                         callSid,
                         legSid,
                         exception
@@ -1286,17 +1315,21 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
             }
         }
 
-        if (successfulHangups == 0) {
+        /*
+         * Do not report success if any leg failed.
+         */
+        if (!failedLegs.isEmpty() || successfulHangups == 0) {
 
             throw new IllegalStateException(
-                    "Unable to hang up any Exotel call leg."
+                    "Exotel hangup was not accepted for all call legs. "
+                            + "successfulLegs=" + successfulHangups
+                            + ", failedLegs=" + failedLegs
             );
         }
 
         log.info(
-                "Exotel call hangup completed. "
-                        + "callId={}, totalLegs={}, "
-                        + "successfulHangups={}",
+                "Exotel hangup requests accepted for all legs. "
+                        + "callSid={}, totalLegs={}, successfulHangups={}",
                 callSid,
                 legSids.size(),
                 successfulHangups
@@ -1310,69 +1343,52 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
      * @return normalized call event
      */
     @Override
-    public NormalizedCallEventDto normalizeCallEvent(
-            String payload) {
+    public NormalizedCallEventDto normalizeCallEvent(String payload) {
 
-        log.info(
-                "Normalizing Exotel call webhook."
-        );
+        log.info("Normalizing Exotel call webhook.");
 
         Map<String, String> callbackParameters =
-                parseCallbackPayload(
-                        payload
-                );
+                parseCallbackPayload(payload);
 
-        String callSid =
-                callbackParameters.get(
-                        FIELD_CALL_SID
-                );
+        String callSid = callbackParameters.get(FIELD_CALL_SID);
+        String status = callbackParameters.get(FIELD_STATUS);
+        String fromNumber = callbackParameters.get(FIELD_FROM);
+        String toNumber = callbackParameters.get(FIELD_TO);
+        String recordingUrl = callbackParameters.get(FIELD_RECORDING_URL);
 
-        String status =
-                callbackParameters.get(
-                        FIELD_STATUS
-                );
-
-        String fromNumber =
-                callbackParameters.get(
-                        FIELD_FROM
-                );
-
-        String toNumber =
-                callbackParameters.get(
-                        FIELD_TO
-                );
-
-        Instant timestamp =
-                parseTimestamp(
-                        callbackParameters.get(
-                                FIELD_DATE_UPDATED
-                        )
-                );
-
-        String recordingUrl =
-                callbackParameters.get(
-                        FIELD_RECORDING_URL
-                );
-
-        String recordingDuration =
-                callbackParameters.get(FIELD_RECORDING_DURATION);
-
-        Integer recordingDurationSeconds = parseRecordingDuration(
-                recordingDuration
+        Instant timestamp = parseTimestamp(
+                callbackParameters.get(FIELD_DATE_UPDATED)
         );
 
-        String event =
-                resolveEvent(
-                        status
-                );
+        String endTimeValue = callbackParameters.get(FIELD_END_TIME);
+
+        Instant endTimestamp = endTimeValue == null
+                || endTimeValue.isBlank()
+                ? null
+                : parseTimestamp(endTimeValue);
+
+        Integer recordingDurationSeconds = parseRecordingDuration(
+                callbackParameters.get(FIELD_RECORDING_DURATION)
+        );
+
+        Integer callDurationSeconds = parseDurationSeconds(
+                firstNonBlank(
+                        callbackParameters.get(FIELD_ON_CALL_DURATION),
+                        callbackParameters.get(FIELD_DURATION)
+                )
+        );
+
+        String event = resolveEvent(status);
 
         log.info(
-                "Exotel webhook normalized. "
-                        + "providerCallId={}, providerStatus={}, "
-                        + "normalizedEvent={}",
+                "Exotel webhook normalized. callSid={}, status={}, "
+                        + "event={}, callDurationSeconds={}, "
+                        + "recordingDurationSeconds={}",
                 callSid,
                 status,
-                event
+                event,
+                callDurationSeconds,
+                recordingDurationSeconds
         );
 
         return NormalizedCallEventDto.builder()
@@ -1383,10 +1399,45 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                 .fromNumber(fromNumber)
                 .toNumber(toNumber)
                 .timestamp(timestamp)
+                .endTimestamp(endTimestamp)
+                .callDurationSeconds(callDurationSeconds)
                 .recordingUrl(recordingUrl)
                 .recordingDurationSeconds(recordingDurationSeconds)
                 .payload(payload)
                 .build();
+    }
+
+    /**
+     * Parses the actual call duration returned by Exotel.
+     *
+     * @param value provider duration in seconds
+     * @return non-negative duration, or null when unavailable
+     */
+    /**
+     * Parses a call duration supplied by Exotel, in seconds.
+     *
+     * @param value provider duration
+     * @return duration in seconds, or null when unavailable
+     */
+    private Integer parseDurationSeconds(String value) {
+
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+
+        try {
+            int duration = Integer.parseInt(value.trim());
+
+            return duration >= 0 ? duration : null;
+
+        } catch (NumberFormatException exception) {
+            log.warn(
+                    "Unable to parse Exotel call duration. value={}",
+                    value
+            );
+
+            return null;
+        }
     }
 
     /**
@@ -1665,22 +1716,35 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                             "DateUpdated"
                     );
 
-            String recordingUrl =
-                    getJsonText(
-                            callNode,
-                            "RecordingUrl"
-                    );
+            String recordingUrl = firstNonBlank(
+                    getJsonText(callNode, "RecordingUrl"),
+                    getJsonText(callNode, "recording_url"),
+                    getJsonText(callNode, "PreSignedRecordingUrl"),
+                    getJsonText(callNode, "pre_signed_recording_url")
+            );
 
-            String duration =
-                    getJsonText(
-                            callNode,
-                            "Duration"
-                    );
+            Integer callDurationSeconds = parseDurationSeconds(
+                    firstNonBlank(
+                            getJsonText(callNode, "Duration"),
+                            getJsonText(callNode, "duration")
+                    )
+            );
 
-            Integer recordingDuration =
-                    parseRecordingDuration(
-                            duration
-                    );
+            Integer recordingDurationSeconds = parseRecordingDuration(
+                    firstNonBlank(
+                            getJsonText(callNode, "RecordingDuration"),
+                            getJsonText(callNode, "recording_duration")
+                    )
+            );
+
+            String endTimeValue = firstNonBlank(
+                    getJsonText(callNode, "EndTime"),
+                    getJsonText(callNode, "end_time")
+            );
+
+            Instant endTimestamp = endTimeValue == null
+                    ? null
+                    : parseTimestamp(endTimeValue);
 
             String event =
                     resolveEvent(
@@ -1692,13 +1756,15 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                             + "callSid={}, status={}, "
                             + "normalizedEvent={}, "
                             + "recordingUrlAvailable={}, "
-                            + "duration={}",
+                            + "callDurationSeconds={}, "
+                            + "recordingDurationSeconds={}",
                     callSid,
                     status,
                     event,
                     recordingUrl != null
                             && !recordingUrl.isBlank(),
-                    recordingDuration
+                    callDurationSeconds,
+                    recordingDurationSeconds
             );
 
             return NormalizedCallEventDto.builder()
@@ -1713,10 +1779,10 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                                     dateUpdated
                             )
                     )
+                    .endTimestamp(endTimestamp)
+                    .callDurationSeconds(callDurationSeconds)
                     .recordingUrl(recordingUrl)
-                    .recordingDurationSeconds(
-                            recordingDuration
-                    )
+                    .recordingDurationSeconds(recordingDurationSeconds)
                     .payload(response)
                     .build();
 
@@ -1863,28 +1929,42 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                             "To"
                     );
 
+            log.info(
+                    "Parsed Exotel call identity. expectedCallSid={}, " +
+                            "responseCallSid={}, from={}, to={}",
+                    providerCallId,
+                    callSid,
+                    fromNumber,
+                    toNumber
+            );
+
             String dateUpdated =
                     getXmlElementValue(
                             document,
                             "DateUpdated"
                     );
 
-            String recordingUrl =
-                    getXmlElementValue(
-                            document,
-                            "RecordingUrl"
-                    );
+            String recordingUrl = getXmlElementValue(
+                    document,
+                    "RecordingUrl"
+            );
 
-            String duration =
-                    getXmlElementValue(
-                            document,
-                            "Duration"
-                    );
+            Integer callDurationSeconds = parseDurationSeconds(
+                    getXmlElementValue(document, "Duration")
+            );
 
-            Integer recordingDuration =
-                    parseRecordingDuration(
-                            duration
-                    );
+            Integer recordingDurationSeconds = parseRecordingDuration(
+                    getXmlElementValue(document, "RecordingDuration")
+            );
+
+            String endTimeValue = getXmlElementValue(
+                    document,
+                    "EndTime"
+            );
+
+            Instant endTimestamp = endTimeValue == null
+                    ? null
+                    : parseTimestamp(endTimeValue);
 
             String event =
                     resolveEvent(
@@ -1895,12 +1975,14 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                     "Exotel call details parsed. "
                             + "callSid={}, status={}, "
                             + "recordingUrlAvailable={}, "
-                            + "duration={}",
+                            + "callDurationSeconds={}, "
+                            + "recordingDurationSeconds={}",
                     callSid,
                     status,
                     recordingUrl != null
                             && !recordingUrl.isBlank(),
-                    recordingDuration
+                    callDurationSeconds,
+                    recordingDurationSeconds
             );
 
             return NormalizedCallEventDto.builder()
@@ -1915,10 +1997,10 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                                     dateUpdated
                             )
                     )
+                    .endTimestamp(endTimestamp)
+                    .callDurationSeconds(callDurationSeconds)
                     .recordingUrl(recordingUrl)
-                    .recordingDurationSeconds(
-                            recordingDuration
-                    )
+                    .recordingDurationSeconds(recordingDurationSeconds)
                     .payload(response)
                     .build();
 
@@ -2061,14 +2143,13 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
     private String resolveEvent(
             String status) {
 
-        if (status == null
-                || status.isBlank()) {
+        if (status == null || status.isBlank()) {
 
             log.warn(
                     "Exotel webhook received without call status."
             );
 
-            return TelephonyConstants.EVENT_CALL_ENDED;
+            return null;
         }
 
         String normalizedStatus =
@@ -2088,7 +2169,9 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                             TelephonyConstants.EVENT_CALL_RINGING;
 
                     case "in-progress",
-                         "answered" ->
+                         "in_progress",
+                         "answered",
+                         "connected" ->
                             TelephonyConstants.EVENT_CALL_ANSWERED;
 
                     case "completed" ->
@@ -2116,12 +2199,11 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                     default -> {
 
                         log.warn(
-                                "Unknown Exotel call status received. "
-                                        + "status={}",
+                                "Unknown Exotel call status received. status={}",
                                 status
                         );
 
-                        yield TelephonyConstants.EVENT_CALL_ENDED;
+                        yield null;
                     }
                 };
 
@@ -2153,12 +2235,11 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
         try {
 
             return LocalDateTime.parse(
-                            value,
-                            EXOTEL_DATE_TIME_FORMATTER
-                    )
-                    .toInstant(
-                            ZoneOffset.UTC
-                    );
+                    value,
+                    EXOTEL_DATE_TIME_FORMATTER
+            ).atZone(
+                    java.time.ZoneId.of("Asia/Kolkata")
+            ).toInstant();
 
         } catch (Exception exception) {
 
@@ -2213,7 +2294,7 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
                         );
 
         String requestUrl =
-                exotelProperties.getBaseUrl() + path;
+                exotelProperties.getCcmBaseUrl() + path;
 
         log.info(
                 "Fetching owned Exotel phone numbers. requestUrl={}",
@@ -2735,26 +2816,36 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
 
         } catch (RestClientResponseException exception) {
 
+            if (exception.getStatusCode().value() == 404) {
+
+                log.info(
+                        "Exotel call or call legs no longer exist. " +
+                                "Treating as already ended. callId={}",
+                        callSid
+                );
+
+                return Collections.emptyList();
+            }
+
             String exotelError =
                     parseExotelErrorResponse(
                             exception.getResponseBodyAsString()
                     );
 
             log.error(
-                    "Unable to retrieve Exotel call legs. "
-                            + "callId={}, httpStatus={}, error={}",
+                    "Unable to retrieve Exotel call legs. " +
+                            "callId={}, httpStatus={}, error={}",
                     callSid,
                     exception.getStatusCode().value(),
                     exotelError
             );
 
             throw new IllegalStateException(
-                    "Unable to retrieve Exotel call legs. "
-                            + exotelError,
+                    "Unable to retrieve Exotel call legs. " +
+                            exotelError,
                     exception
             );
-
-        } catch (Exception exception) {
+        }catch (Exception exception) {
 
             log.error(
                     "Unexpected error while retrieving "
@@ -3406,5 +3497,25 @@ public class ExotelTelephonyProvider implements TelephonyProvider {
             );
             return null;
         }
+    }
+
+    private boolean isTerminalProviderEvent(String event) {
+
+        if (event == null || event.isBlank()) {
+            return false;
+        }
+
+        return switch (event.trim().toUpperCase(Locale.ROOT)) {
+            case "COMPLETED",
+                 "ENDED",
+                 "FAILED",
+                 "BUSY",
+                 "NO_ANSWER",
+                 "CANCELLED",
+                 "CANCELED",
+                 "REJECTED" -> true;
+
+            default -> false;
+        };
     }
 }

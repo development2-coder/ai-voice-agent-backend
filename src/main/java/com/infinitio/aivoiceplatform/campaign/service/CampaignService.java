@@ -27,6 +27,18 @@ public interface CampaignService {
 
     PageResponse<CampaignResponse> getAll();
 
+    /**
+     * Retrieves campaigns for a specified tenant.
+     *
+     * <p>This operation is restricted to SUPER_ADMIN.</p>
+     *
+     * @param tenantPublicId tenant public identifier
+     * @return campaigns belonging to the selected tenant
+     */
+    PageResponse<CampaignResponse> getByTenantPublicId(
+            String tenantPublicId
+    );
+
     void delete(String publicId);
 
     void activate(String publicId);

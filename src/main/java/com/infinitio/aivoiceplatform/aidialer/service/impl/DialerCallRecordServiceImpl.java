@@ -13,7 +13,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.infinitio.aivoiceplatform.flow.constant.FlowType;
+import com.infinitio.aivoiceplatform.flow.entity.Flow;
+import com.infinitio.aivoiceplatform.flow.service.impl.ActiveFlowResolverService;
 import java.time.LocalDateTime;
 
 /**
@@ -49,6 +51,8 @@ public class DialerCallRecordServiceImpl
 
     private final CallSessionCreateService
             callSessionCreateService;
+
+    private final ActiveFlowResolverService activeFlowResolverService;
 
     /**
      * Creates the master Call and CallSession records
@@ -141,6 +145,33 @@ public class DialerCallRecordServiceImpl
         );
 
         /*
+         * Resolve the currently published OUTBOUND-compatible Flow.
+         *
+         * Do not use dialerCall.getDialer().getFlow() as the
+         * runtime source of truth because that association may
+         * reference an older or DRAFT Flow.
+         */
+        Flow activeFlow =
+                activeFlowResolverService.resolveActiveFlow(
+                        dialerCall.getDialer()
+                                .getAgent()
+                                .getId(),
+                        FlowType.OUTBOUND
+                );
+
+        if (activeFlow.getAgent() == null
+                || !activeFlow.getAgent().getId().equals(
+                dialerCall.getDialer()
+                        .getAgent()
+                        .getId())) {
+
+            throw new IllegalStateException(
+                    "The active outbound Flow does not belong "
+                            + "to the AI Dialer Agent."
+            );
+        }
+
+        /*
          * ---------------------------------------------------------
          * STEP 3: CREATE CALL SESSION
          * ---------------------------------------------------------
@@ -172,16 +203,10 @@ public class DialerCallRecordServiceImpl
                                         .getPublicId()
                         )
                         .agentVersion(
-                                dialerCall
-                                        .getDialer()
-                                        .getFlow()
-                                        .getVersion()
+                                activeFlow.getVersion()
                         )
                         .flowPublicId(
-                                dialerCall
-                                        .getDialer()
-                                        .getFlow()
-                                        .getPublicId()
+                                activeFlow.getPublicId()
                         )
                         .language(
                                 dialerCall
@@ -200,15 +225,14 @@ public class DialerCallRecordServiceImpl
                 );
 
         log.info(
-                "CallSession created before provider call. "
-                        + "callPublicId={}, "
-                        + "agentPublicId={}, "
-                        + "flowPublicId={}, "
-                        + "flowVersion={}",
+                "Outbound CallSession created. " +
+                        "callPublicId={}, agentPublicId={}, " +
+                        "flowPublicId={}, flowVersion={}, flowType={}",
                 savedCall.getPublicId(),
                 callSessionRequest.getAgentId(),
                 callSessionRequest.getFlowPublicId(),
-                callSessionRequest.getAgentVersion()
+                callSessionRequest.getAgentVersion(),
+                activeFlow.getFlowType()
         );
 
         /*

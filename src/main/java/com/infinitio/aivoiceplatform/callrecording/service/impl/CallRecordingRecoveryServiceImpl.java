@@ -1,11 +1,23 @@
 package com.infinitio.aivoiceplatform.callrecording.service.impl;
 
+import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import com.infinitio.aivoiceplatform.callrecording.entity.CallRecording;
+import com.infinitio.aivoiceplatform.callrecording.repository.CallRecordingRepository;
+import com.infinitio.aivoiceplatform.callrecording.service.CallRecordingStorageService;
+import com.infinitio.aivoiceplatform.runtimepersistence.RuntimePersistenceService;
+import com.infinitio.aivoiceplatform.stt.dto.runtime.SttTranscriptionRequest;
+import com.infinitio.aivoiceplatform.stt.dto.runtime.SttTranscriptionResponse;
+import com.infinitio.aivoiceplatform.stt.service.SttRuntimeService;
+import com.infinitio.aivoiceplatform.transcript.dto.response.TranscriptResponse;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 
 import com.infinitio.aivoiceplatform.call.entity.Call;
@@ -62,6 +74,14 @@ public class CallRecordingRecoveryServiceImpl
             Executors.newScheduledThreadPool(2);
 
     private final CallRepository callRepository;
+
+    private final CallRecordingRepository callRecordingRepository;
+
+    private final CallRecordingStorageService callRecordingStorageService;
+
+    private final SttRuntimeService sttRuntimeService;
+
+    private final RuntimePersistenceService runtimePersistenceService;
 
     /**
      * Keeps track of recovery operations which are already
@@ -295,40 +315,96 @@ public class CallRecordingRecoveryServiceImpl
                             .findByPublicId(callPublicId)
                             .orElse(null);
 
-            if (call != null) {
-
-                call.setRecordingUrl(
-                        recordingUrl
-                );
-
-                if (callDetails.getRecordingDurationSeconds() != null) {
-
-                    call.setDurationSeconds(
-                            callDetails.getRecordingDurationSeconds()
-                    );
-                }
-
-                callRepository.save(
-                        call
-                );
-
-                log.info(
-                        "Call recording URL updated after recovery. "
-                                + "callPublicId={}, recordingUrl={}, "
-                                + "durationSeconds={}",
-                        callPublicId,
-                        recordingUrl,
-                        callDetails.getRecordingDurationSeconds()
-                );
-
-            } else {
-
+            if (call == null) {
                 log.warn(
-                        "Call not found while updating recovered recording URL. "
+                        "Call not found while recovering recording and duration. "
                                 + "callPublicId={}",
                         callPublicId
                 );
+
+                scheduleRetryIfRequired(
+                        callPublicId,
+                        providerCallId,
+                        attempt,
+                        recoveryKey
+                );
+
+                return;
             }
+
+            Integer providerDuration =
+                    callDetails.getCallDurationSeconds();
+
+            if (providerDuration != null && providerDuration > 0) {
+
+                // Prefer the duration supplied by the telephony provider.
+                call.setDurationSeconds(providerDuration);
+
+            } else {
+
+                /*
+                 * Provider duration is missing or zero.
+                 * Calculate a fallback from persisted call timestamps.
+                 */
+                LocalDateTime startTime =
+                        call.getAnsweredAt() != null
+                                ? call.getAnsweredAt()
+                                : call.getStartedAt();
+
+                LocalDateTime endTime =
+                        call.getEndedAt();
+
+                if (startTime != null && endTime != null) {
+
+                    long calculatedDuration =
+                            Duration.between(startTime, endTime).getSeconds();
+
+                    if (calculatedDuration >= 0
+                            && calculatedDuration <= Integer.MAX_VALUE) {
+
+                        call.setDurationSeconds((int) calculatedDuration);
+
+                        log.info(
+                                "Call duration calculated from timestamps. "
+                                        + "callPublicId={}, startTime={}, endTime={}, "
+                                        + "durationSeconds={}",
+                                callPublicId,
+                                startTime,
+                                endTime,
+                                calculatedDuration
+                        );
+                    }
+                } else {
+                    log.warn(
+                            "Cannot calculate fallback call duration because "
+                                    + "call timestamps are missing. "
+                                    + "callPublicId={}, startedAt={}, answeredAt={}, endedAt={}",
+                            callPublicId,
+                            call.getStartedAt(),
+                            call.getAnsweredAt(),
+                            call.getEndedAt()
+                    );
+                }
+
+                callRepository.save(call);
+
+                log.info(
+                        "Recovered call duration persisted. "
+                                + "callPublicId={}, durationSeconds={}",
+                        callPublicId,
+                        call.getDurationSeconds()
+                );
+            }
+
+
+//            else {
+//
+//                log.warn(
+//                        "Call not found while updating recovered recording URL. "
+//                                + "callPublicId={}",
+//                        callPublicId
+//                );
+//            }
 
             log.info(
                     "Call recording recovered successfully. "
@@ -518,26 +594,45 @@ public class CallRecordingRecoveryServiceImpl
                 TelephonyConstants.EVENT_CALL_COMPLETED
         );
 
-        if (callDetails.getTimestamp() != null) {
+//        if (callDetails.getTimestamp() != null) {
+//
+//            call.setEndedAt(
+//                    LocalDateTime.ofInstant(
+//                            callDetails.getTimestamp(),
+//                            java.time.ZoneId.systemDefault()
+//                    )
+//            );
+//
+//        } else if (call.getEndedAt() == null) {
+//
+//            call.setEndedAt(
+//                    LocalDateTime.now()
+//            );
+//        }
+
+        Instant endTimestamp = callDetails.getEndTimestamp() != null
+                ? callDetails.getEndTimestamp()
+                : callDetails.getTimestamp();
+
+        if (endTimestamp != null) {
 
             call.setEndedAt(
                     LocalDateTime.ofInstant(
-                            callDetails.getTimestamp(),
+                            endTimestamp,
                             java.time.ZoneId.systemDefault()
                     )
             );
 
         } else if (call.getEndedAt() == null) {
 
-            call.setEndedAt(
-                    LocalDateTime.now()
-            );
+            call.setEndedAt(LocalDateTime.now());
         }
 
-        if (callDetails.getRecordingDurationSeconds() != null) {
+        if (callDetails.getCallDurationSeconds() != null
+                && callDetails.getCallDurationSeconds() >= 0) {
 
             call.setDurationSeconds(
-                    callDetails.getRecordingDurationSeconds()
+                    callDetails.getCallDurationSeconds()
             );
         }
 
@@ -563,72 +658,122 @@ public class CallRecordingRecoveryServiceImpl
      * @param callPublicId platform call public identifier
      * @param callDetails recovered Exotel call details
      */
+    /**
+     * Updates the Call entity using recovered Exotel call details.
+     *
+     * @param callPublicId platform call public identifier
+     * @param callDetails recovered Exotel call details
+     */
     private void updateCallStatusFromRecovery(
             String callPublicId,
             NormalizedCallEventDto callDetails) {
 
-        if (callDetails == null) {
+        if (callDetails == null
+                || callDetails.getEvent() == null) {
             return;
         }
 
-        if (!"COMPLETED".equalsIgnoreCase(
-                callDetails.getEvent()
-        )
-                && !"ENDED".equalsIgnoreCase(
-                callDetails.getEvent()
-        )) {
+        String event = callDetails.getEvent()
+                .trim()
+                .toUpperCase(java.util.Locale.ROOT);
 
+        boolean terminal = switch (event) {
+            case "COMPLETED", "ENDED", "FAILED", "BUSY",
+                 "NO_ANSWER", "CANCELLED", "CANCELED", "REJECTED" -> true;
+            default -> false;
+        };
+
+        if (!terminal) {
+            log.debug(
+                    "Exotel recovery found a non-terminal call. "
+                            + "callPublicId={}, event={}",
+                    callPublicId,
+                    event
+            );
             return;
         }
 
-        Call call =
-                callRepository
-                        .findByPublicId(
-                                callPublicId
-                        )
-                        .orElse(null);
+        Call call = callRepository
+                .findByPublicId(callPublicId)
+                .orElse(null);
 
         if (call == null) {
-
             log.warn(
-                    "Call not found while updating recovered "
-                            + "call status. callPublicId={}",
+                    "Call not found while updating recovered status. "
+                            + "callPublicId={}",
                     callPublicId
             );
-
             return;
         }
 
-        call.setStatus(
-                "COMPLETED"
-        );
+        // Do not overwrite an existing terminal state with a stale response.
+        if (call.getEndedAt() != null
+                && isTerminalStatusForRecovery(call.getStatus())
+                && !call.getStatus().equalsIgnoreCase(event)
+                && !"ENDED".equals(event)) {
 
-        if (callDetails.getTimestamp() != null) {
+            log.info(
+                    "Call already has a terminal status. "
+                            + "callPublicId={}, currentStatus={}, recoveredEvent={}",
+                    callPublicId,
+                    call.getStatus(),
+                    event
+            );
+            return;
+        }
 
+        String finalStatus = "ENDED".equals(event)
+                ? "COMPLETED"
+                : event;
+
+        call.setStatus(finalStatus);
+
+        Instant endTimestamp = callDetails.getEndTimestamp() != null
+                ? callDetails.getEndTimestamp()
+                : callDetails.getTimestamp();
+
+        if (endTimestamp != null) {
             call.setEndedAt(
                     LocalDateTime.ofInstant(
-                            callDetails.getTimestamp(),
+                            endTimestamp,
                             java.time.ZoneId.systemDefault()
                     )
             );
+        } else if (call.getEndedAt() == null) {
+            call.setEndedAt(LocalDateTime.now());
         }
 
-        if (callDetails.getRecordingDurationSeconds() != null) {
+        Integer actualDuration = callDetails.getCallDurationSeconds();
 
-            call.setDurationSeconds(
-                    callDetails
-                            .getRecordingDurationSeconds()
+        if (actualDuration != null && actualDuration >= 0) {
+            call.setDurationSeconds(actualDuration);
+        } else {
+            /*
+             * Do not calculate duration from provider timestamps when
+             * the provider's timestamp timezone has not been verified.
+             * Preserve a valid duration already saved by the lifecycle
+             * callback, if one exists.
+             */
+            if (call.getDurationSeconds() == null
+                    || call.getDurationSeconds() < 0) {
+                call.setDurationSeconds(0);
+            }
+
+            log.warn(
+                    "Provider duration is unavailable; preserving existing " +
+                            "duration rather than calculating from timestamps. " +
+                            "callPublicId={}, existingDurationSeconds={}",
+                    callPublicId,
+                    call.getDurationSeconds()
             );
         }
 
-        callRepository.save(
-                call
-        );
+        callRepository.save(call);
 
         log.info(
-                "Call status updated from recovered Exotel "
-                        + "details. callPublicId={}, status={}, "
-                        + "endedAt={}, durationSeconds={}",
+                "Call lifecycle recovered from Exotel. "
+                        + "callPublicId={}, status={}, endedAt={}, "
+                        + "durationSeconds={}",
                 callPublicId,
                 call.getStatus(),
                 call.getEndedAt(),
@@ -640,6 +785,9 @@ public class CallRecordingRecoveryServiceImpl
      * Finalizes the transcript after the recording has
      * been successfully recovered.
      *
+     * If no conversation messages exist, generates a fallback
+     * transcript from the recovered recording using batch STT.
+     *
      * @param callPublicId platform call public identifier
      * @param recordingPublicId recovered recording public ID
      */
@@ -647,36 +795,83 @@ public class CallRecordingRecoveryServiceImpl
             String callPublicId,
             String recordingPublicId) {
 
+        // Step 1: Recover transcript from recording if required.
+        recoverTranscriptFromRecording(
+                callPublicId,
+                recordingPublicId
+        );
+
         try {
 
-            transcriptService.finalizeCallTranscript(
-                    callPublicId,
-                    recordingPublicId
-            );
+            // Step 2: Verify that messages now exist.
+            boolean transcriptExists =
+                    transcriptService.hasConversationMessages(
+                            callPublicId
+                    );
+
+            if (!transcriptExists) {
+
+                log.warn(
+                        "Transcript finalization skipped because no "
+                                + "conversation messages are available. "
+                                + "callPublicId={}, recordingPublicId={}",
+                        callPublicId,
+                        recordingPublicId
+                );
+
+                return;
+            }
+
+            // Step 3: Finalize the transcript.
+            TranscriptResponse response =
+                    transcriptService.finalizeCallTranscript(
+                            callPublicId,
+                            recordingPublicId
+                    );
+
+            if (response == null) {
+
+                log.warn(
+                        "Transcript finalization returned no result. "
+                                + "callPublicId={}, recordingPublicId={}",
+                        callPublicId,
+                        recordingPublicId
+                );
+
+                return;
+            }
 
             log.info(
-                    "Transcript finalized after recording recovery. "
-                            + "callPublicId={}, recordingPublicId={}",
+                    "Transcript finalized successfully after recording "
+                            + "recovery. callPublicId={}, recordingPublicId={}",
                     callPublicId,
                     recordingPublicId
             );
 
         } catch (Exception exception) {
 
-            /*
-             * Recording recovery itself is already successful.
-             * Transcript failure should not cause the recording
-             * recovery to be retried.
-             */
             log.error(
-                    "Transcript finalization failed after "
-                            + "recording recovery. "
+                    "Transcript finalization failed after recording recovery. "
                             + "callPublicId={}, recordingPublicId={}",
                     callPublicId,
                     recordingPublicId,
                     exception
             );
         }
+    }
+
+    private boolean isTerminalStatusForRecovery(String status) {
+
+        if (status == null) {
+            return false;
+        }
+
+        return switch (status.trim().toUpperCase(
+                java.util.Locale.ROOT)) {
+            case "COMPLETED", "ENDED", "FAILED", "BUSY",
+                 "NO_ANSWER", "CANCELLED", "CANCELED", "REJECTED" -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -711,6 +906,186 @@ public class CallRecordingRecoveryServiceImpl
             log.warn(
                     "Interrupted while shutting down "
                             + "call recording recovery scheduler.",
+                    exception
+            );
+        }
+    }
+
+    /**
+     * Generates a fallback transcript from the recovered call recording
+     * when neither the runtime transcript artifact nor legacy
+     * conversation storage contains messages.
+     *
+     * @param callPublicId platform call public identifier
+     * @param recordingPublicId recovered recording public identifier
+     */
+    private void recoverTranscriptFromRecording(
+            String callPublicId,
+            String recordingPublicId) {
+
+        try {
+
+            /*
+             * Step 1: Check whether a transcript already exists.
+             *
+             * Do not transcribe the recording again if live STT
+             * or legacy conversation storage already contains messages.
+             */
+            boolean transcriptExists =
+                    transcriptService.hasConversationMessages(
+                            callPublicId
+                    );
+
+            if (transcriptExists) {
+
+                log.info(
+                        "Recording transcription skipped because "
+                                + "conversation messages already exist. "
+                                + "callPublicId={}",
+                        callPublicId
+                );
+
+                return;
+            }
+
+            /*
+             * Step 2: Retrieve the recovered recording.
+             */
+            CallRecording recording =
+                    callRecordingRepository
+                            .findByPublicIdAndIsDeleted(
+                                    recordingPublicId,
+                                    0
+                            )
+                            .orElseThrow(() ->
+                                    new IllegalStateException(
+                                            "Recovered call recording not found: "
+                                                    + recordingPublicId
+                                    )
+                            );
+
+            /*
+             * Step 3: Validate the recording file path.
+             */
+            if (recording.getFilePath() == null
+                    || recording.getFilePath().isBlank()) {
+
+                throw new IllegalStateException(
+                        "Recording file path is not available."
+                );
+            }
+
+            /*
+             * Step 4: Load the locally stored recording.
+             */
+            Resource recordingResource =
+                    callRecordingStorageService.load(
+                            recording.getFilePath()
+                    );
+
+            if (recordingResource == null
+                    || !recordingResource.exists()) {
+
+                throw new IllegalStateException(
+                        "Recovered recording file does not exist."
+                );
+            }
+
+            /*
+             * Step 5: Read the actual audio bytes.
+             */
+            byte[] audioBytes =
+                    recordingResource.getContentAsByteArray();
+
+            if (audioBytes == null || audioBytes.length == 0) {
+
+                throw new IllegalStateException(
+                        "Recovered recording contains no audio data."
+                );
+            }
+
+            log.info(
+                    "Starting recording-based STT recovery. "
+                            + "callPublicId={}, recordingPublicId={}, "
+                            + "fileName={}, audioSizeBytes={}",
+                    callPublicId,
+                    recordingPublicId,
+                    recording.getFileName(),
+                    audioBytes.length
+            );
+
+            /*
+             * Step 6: Build the batch STT request.
+             *
+             * Provider and model are intentionally not set here.
+             * SttRuntimeService resolves them from the call's
+             * Agent Configuration.
+             */
+            SttTranscriptionRequest request =
+                    SttTranscriptionRequest.builder()
+                            .callId(callPublicId)
+                            .audio(audioBytes)
+                            .contentType("audio/mpeg")
+                            .fileName(recording.getFileName())
+                            .language("auto")
+                            .finalTranscript(true)
+                            .build();
+
+            /*
+             * Step 7: Perform batch transcription.
+             *
+             * IMPORTANT:
+             * transcribe() already persists the STT interaction
+             * and appends the USER transcript message through
+             * RuntimePersistenceServiceImpl.saveStt().
+             *
+             * Do not manually save the transcript again.
+             */
+            SttTranscriptionResponse response =
+                    sttRuntimeService.transcribe(request);
+
+            if (response == null
+                    || response.getTranscript() == null
+                    || response.getTranscript().isBlank()) {
+
+                log.warn(
+                        "Recording-based STT returned an empty transcript. "
+                                + "callPublicId={}, recordingPublicId={}",
+                        callPublicId,
+                        recordingPublicId
+                );
+
+                return;
+            }
+
+            log.info(
+                    "Recording-based STT recovery completed. "
+                            + "callPublicId={}, recordingPublicId={}, "
+                            + "provider={}, language={}, transcriptLength={}",
+                    callPublicId,
+                    recordingPublicId,
+                    response.getProvider(),
+                    response.getLanguage(),
+                    response.getTranscript().length()
+            );
+
+        } catch (IOException exception) {
+
+            log.error(
+                    "Unable to read recovered recording for STT. "
+                            + "callPublicId={}, recordingPublicId={}",
+                    callPublicId,
+                    recordingPublicId,
+                    exception
+            );
+
+        } catch (Exception exception) {
+
+            log.error(
+                    "Recording-based transcript recovery failed. "
+                            + "callPublicId={}, recordingPublicId={}",
+                    callPublicId,
+                    recordingPublicId,
                     exception
             );
         }

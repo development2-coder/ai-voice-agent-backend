@@ -20,7 +20,9 @@ import com.infinitio.aivoiceplatform.flow.dto.request.UpdateFlowEdgeRequest;
 import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -90,6 +92,8 @@ public class FlowEdgeServiceImpl
      * Current authenticated user service.
      */
     private final TenantAccessService tenantAccessService;
+
+    private final ObjectMapper objectMapper;
 
     // =========================================================
     // GET EDGES
@@ -566,24 +570,61 @@ public class FlowEdgeServiceImpl
 
         boolean valid =
                 portDefinitionService
-                        .getOutputPorts(
-                                node.getNodeType()
-                        )
+                        .getOutputPorts(node.getNodeType())
                         .stream()
-                        .map(
-                                FlowNodePortResponse::getPortId
-                        )
-                        .anyMatch(
-                                sourcePort::equals
+                        .map(FlowNodePortResponse::getPortId)
+                        .anyMatch(sourcePort::equals);
+
+        // Allow dynamically configured SWITCH case ports.
+        if (!valid &&
+                node.getNodeType() ==
+                        com.infinitio.aivoiceplatform.flow.constant.FlowNodeType.SWITCH &&
+                sourcePort != null &&
+                sourcePort.startsWith("case_")) {
+
+            try {
+                Map<String, Object> configuration =
+                        objectMapper.readValue(
+                                node.getConfiguration(),
+                                new TypeReference<Map<String, Object>>() {}
                         );
+
+                Object rawCases = configuration.get("cases");
+
+                if (rawCases instanceof List<?> cases) {
+
+                    String requestedCaseId =
+                            sourcePort.substring("case_".length());
+
+                    valid = cases.stream().anyMatch(item -> {
+
+                        if (!(item instanceof Map<?, ?> caseMap)) {
+                            return false;
+                        }
+
+                        return requestedCaseId.equals(
+                                String.valueOf(caseMap.get("caseId"))
+                        );
+                    });
+                }
+
+            } catch (Exception exception) {
+
+                log.error(
+                        "Unable to validate SWITCH output port. nodeKey={}, sourcePort={}",
+                        node.getNodeKey(),
+                        sourcePort,
+                        exception
+                );
+            }
+        }
 
         if (valid) {
             return;
         }
 
         log.warn(
-                "Invalid source port. " +
-                        "nodeKey={}, nodeType={}, sourcePort={}",
+                "Invalid source port. nodeKey={}, nodeType={}, sourcePort={}",
                 node.getNodeKey(),
                 node.getNodeType(),
                 sourcePort

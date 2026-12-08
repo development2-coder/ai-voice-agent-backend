@@ -7,6 +7,7 @@ import com.infinitio.aivoiceplatform.flow.dto.response.FlowNodeExecutionResult;
 import com.infinitio.aivoiceplatform.flow.entity.FlowExecution;
 import com.infinitio.aivoiceplatform.flow.entity.FlowNode;
 import com.infinitio.aivoiceplatform.flow.service.FlowContextService;
+import com.infinitio.aivoiceplatform.runtimepersistence.RuntimePersistenceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -24,6 +25,8 @@ public class MessageNodeHandler implements FlowNodeHandler {
     private final ObjectMapper objectMapper;
 
     private final FlowContextService flowContextService;
+
+    private final RuntimePersistenceService runtimePersistenceService;
 
     @Override
     public FlowNodeType getNodeType() {
@@ -66,6 +69,28 @@ public class MessageNodeHandler implements FlowNodeHandler {
                         message,
                         context
                 );
+
+        String callId = String.valueOf(
+                context.get(FlowExecutionContextKeys.CALL_ID)
+        );
+
+        String language = String.valueOf(
+                context.getOrDefault(
+                        FlowExecutionContextKeys.RESPONSE_LANGUAGE,
+                        context.getOrDefault(
+                                FlowExecutionContextKeys.LANGUAGE,
+                                "en-IN"
+                        )
+                )
+        );
+
+        runtimePersistenceService.saveTranscriptMessage(
+                callId,
+                "ASSISTANT",
+                resolvedMessage,
+                language,
+                "FLOW_MESSAGE"
+        );
 
         /*
          * Store the resolved message in the standard TTS context key.

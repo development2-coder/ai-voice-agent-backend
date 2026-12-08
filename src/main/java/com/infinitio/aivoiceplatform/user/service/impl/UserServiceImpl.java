@@ -621,6 +621,7 @@ public class UserServiceImpl implements UserService {
      * USER cannot create users.
      * </p>
      */
+
     private void validateCreateAccess(
             Role requestedRole,
             Tenant tenant,
@@ -629,41 +630,34 @@ public class UserServiceImpl implements UserService {
         String currentRole =
                 currentUserService.getCurrentRoleCode();
 
+        String requestedRoleCode =
+                requestedRole != null
+                        ? requestedRole.getRoleCode()
+                        : null;
+
         /*
-         * SUPER_ADMIN has global access.
+         * SUPER_ADMIN:
+         * Can create any role.
+         *
+         * Duplicate SUPER_ADMIN creation is already prevented
+         * earlier in the create() method.
          */
-        if (RoleConstants.SUPER_ADMIN.equalsIgnoreCase(
-                currentRole
-        )) {
-
-            if (!RoleConstants.ADMIN.equalsIgnoreCase(
-                    requestedRole.getRoleCode()
-            )
-                    && !RoleConstants.USER.equalsIgnoreCase(
-                    requestedRole.getRoleCode()
-            )) {
-
-                throw new ForbiddenException(
-                        "SUPER_ADMIN can create only ADMIN or USER accounts."
-                );
-            }
-
+        if (RoleConstants.SUPER_ADMIN.equalsIgnoreCase(currentRole)) {
             return;
         }
 
         /*
-         * ADMIN can create USER only.
+         * ADMIN:
+         * Can create any role except SUPER_ADMIN and ADMIN.
+         * Must remain within its own tenant and organization.
          */
-        if (RoleConstants.ADMIN.equalsIgnoreCase(
-                currentRole
-        )) {
+        if (RoleConstants.ADMIN.equalsIgnoreCase(currentRole)) {
 
-            if (!RoleConstants.USER.equalsIgnoreCase(
-                    requestedRole.getRoleCode()
-            )) {
+            if (RoleConstants.SUPER_ADMIN.equalsIgnoreCase(requestedRoleCode)
+                    || RoleConstants.ADMIN.equalsIgnoreCase(requestedRoleCode)) {
 
                 throw new ForbiddenException(
-                        "Admin can create only USER accounts."
+                        "Admin cannot create SUPER_ADMIN or ADMIN accounts."
                 );
             }
 
@@ -676,7 +670,8 @@ public class UserServiceImpl implements UserService {
         }
 
         /*
-         * USER has no user-management creation access.
+         * SUPERVISOR and USER:
+         * Cannot create users.
          */
         throw new ForbiddenException(
                 "User does not have permission to create users."
@@ -720,20 +715,18 @@ public class UserServiceImpl implements UserService {
         /*
          * ADMIN can manage USER accounts only.
          */
-        if (!isUserRole(targetUser.getRole())) {
-
+        if (!isManagedByAdmin(targetUser.getRole())) {
             throw new ForbiddenException(
-                    "Admin can manage only USER accounts."
+                    "Admin can manage only USER and SUPERVISOR accounts."
             );
         }
 
         /*
          * ADMIN can assign USER role only.
          */
-        if (!isUserRole(requestedRole)) {
-
+        if (!isManagedByAdmin(requestedRole)) {
             throw new ForbiddenException(
-                    "Admin can assign only the USER role."
+                    "Admin can assign only USER and SUPERVISOR roles."
             );
         }
 
@@ -780,7 +773,7 @@ public class UserServiceImpl implements UserService {
          */
         if (currentUserService.isAdmin()) {
 
-            if (!isUserRole(targetUser.getRole())) {
+            if (!isManagedByAdmin(targetUser.getRole())) {
 
                 throw new ForbiddenException(
                         "Admin can manage only USER accounts."
@@ -1045,6 +1038,16 @@ public class UserServiceImpl implements UserService {
                 && RoleConstants.USER.equalsIgnoreCase(
                 role.getRoleCode()
         );
+    }
+
+
+    private boolean isSupervisorRole(Role role) {
+        return role != null
+                && "SUPERVISOR".equalsIgnoreCase(role.getRoleCode());
+    }
+
+    private boolean isManagedByAdmin(Role role) {
+        return isUserRole(role) || isSupervisorRole(role);
     }
 
 

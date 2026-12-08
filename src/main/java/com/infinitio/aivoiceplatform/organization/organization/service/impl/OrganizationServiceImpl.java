@@ -3,6 +3,7 @@ package com.infinitio.aivoiceplatform.organization.organization.service.impl;
 import com.infinitio.aivoiceplatform.auth.service.CurrentUserService;
 import com.infinitio.aivoiceplatform.common.dto.PageResponse;
 import com.infinitio.aivoiceplatform.exception.BadRequestException;
+import com.infinitio.aivoiceplatform.exception.ForbiddenException;
 import com.infinitio.aivoiceplatform.organization.organization.constant.OrganizationConstants;
 import com.infinitio.aivoiceplatform.organization.organization.dto.request.CreateOrganizationRequest;
 import com.infinitio.aivoiceplatform.organization.organization.dto.request.UpdateOrganizationRequest;
@@ -16,6 +17,7 @@ import com.infinitio.aivoiceplatform.organization.organizationstatus.entity.Orga
 import com.infinitio.aivoiceplatform.organization.organizationstatus.validator.OrganizationStatusValidator;
 import com.infinitio.aivoiceplatform.organization.organizationtype.entity.OrganizationType;
 import com.infinitio.aivoiceplatform.organization.organizationtype.validator.OrganizationTypeValidator;
+import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -47,6 +49,8 @@ public class OrganizationServiceImpl
     private final OrganizationStatusValidator organizationStatusValidator;
 
     private final CurrentUserService currentUserService;
+
+    private final TenantAccessService tenantAccessService;
 
 
     // =========================================================
@@ -254,11 +258,29 @@ public class OrganizationServiceImpl
             );
         }
 
-        Page<Organization> result =
-                organizationRepository.findByIsDeleted(
-                        OrganizationConstants.NOT_DELETED,
-                        PageRequest.of(page, size)
+        Page<Organization> result;
+
+        if (tenantAccessService.isSuperAdmin()) {
+            result = organizationRepository.findByIsDeleted(
+                    OrganizationConstants.NOT_DELETED,
+                    PageRequest.of(page, size)
+            );
+        } else {
+            Long organizationId =
+                    tenantAccessService.getCurrentOrganizationId();
+
+            if (organizationId == null) {
+                throw new ForbiddenException(
+                        "Current user's organization is unavailable."
                 );
+            }
+
+            result = organizationRepository.findByIdAndIsDeleted(
+                    organizationId,
+                    OrganizationConstants.NOT_DELETED,
+                    PageRequest.of(page, size)
+            );
+        }
 
         return PageResponse
                 .<OrganizationResponse>builder()
@@ -374,4 +396,6 @@ public class OrganizationServiceImpl
                 publicId
         );
     }
+
+
 }

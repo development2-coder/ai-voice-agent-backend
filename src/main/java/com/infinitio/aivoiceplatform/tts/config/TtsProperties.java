@@ -139,6 +139,15 @@ public class TtsProperties {
     private Map<String, List<String>> supportedSpeakers;
 
     /**
+     * ElevenLabs voice IDs grouped by language code.
+     *
+     * Example:
+     * mr-in -> voiceId1, voiceId2
+     * en-in -> voiceId3, voiceId4
+     */
+    private Map<String, List<String>> elevenLabsVoices;
+
+    /**
      * Server directory where generated TTS audio files are stored.
      */
     private String audioStoragePath;

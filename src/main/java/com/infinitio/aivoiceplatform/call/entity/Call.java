@@ -80,6 +80,12 @@ public class Call extends BaseEntity {
     )
     private String providerCallId;
 
+    @Column(
+            name = "provider_customer_leg_sid",
+            length = 150
+    )
+    private String providerCustomerLegSid;
+
     /**
      * Indicates whether the active call has requested a transfer.
      *
@@ -187,4 +193,16 @@ public class Call extends BaseEntity {
             transferRequested = false;
         }
     }
+
+    @Column(name = "transfer_mode", length = 20)
+    private String transferMode = "DIRECT";
+
+    @Column(name = "transfer_fallback_strategy", length = 20)
+    private String transferFallbackStrategy = "AI";
+
+    @Column(name = "transfer_fallback_destination", length = 50)
+    private String transferFallbackDestination;
+
+    @Column(name = "transfer_fallback_message", length = 500)
+    private String transferFallbackMessage;
 }

@@ -13,6 +13,19 @@ import com.infinitio.aivoiceplatform.agentconfig.repository.AgentConfigRepositor
 import com.infinitio.aivoiceplatform.agentconfig.service.AgentConfigService;
 import com.infinitio.aivoiceplatform.agentconfig.validator.AgentConfigValidator;
 import static com.infinitio.aivoiceplatform.common.constants.ApplicationConstants.NOT_DELETED;
+import com.infinitio.aivoiceplatform.aiprovider.enums.AiServiceType;
+import com.infinitio.aivoiceplatform.aiprovider.service.AdminProviderAssignmentService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.infinitio.aivoiceplatform.aiprovider.config.AiProviderProperties;
+import com.infinitio.aivoiceplatform.aiprovider.dto.response.AdminProviderAssignmentResponse;
+import com.infinitio.aivoiceplatform.aiprovider.service.AdminProviderAssignmentService;
+import com.infinitio.aivoiceplatform.exception.BadRequestException;
+import com.infinitio.aivoiceplatform.exception.ForbiddenException;
+import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import java.time.Duration;
+import java.util.Locale;
 import com.infinitio.aivoiceplatform.auth.service.TenantAccessService;
 import com.infinitio.aivoiceplatform.common.dto.PageResponse;
 import com.infinitio.aivoiceplatform.exception.ResourceNotFoundException;
@@ -55,6 +68,8 @@ public class AgentConfigServiceImpl
 
     private final TenantAccessService tenantAccessService;
 
+    private final AdminProviderAssignmentService adminProviderAssignmentService;
+
 
     // =========================================================
     // CREATE
@@ -89,6 +104,8 @@ public class AgentConfigServiceImpl
         tenantAccessService.validateAgentAccess(
                 agent
         );
+
+        validateProviderAssignments(request);
 
         agentConfigValidator.validateForCreate(
                 request,
@@ -149,6 +166,28 @@ public class AgentConfigServiceImpl
         );
     }
 
+    private void validateProviderAssignments(
+            CreateAgentConfigRequest request) {
+
+        adminProviderAssignmentService.validateCurrentUserProviderModel(
+                request.getLlmProvider(),
+                request.getLlmModel(),
+                AiServiceType.LLM
+        );
+
+        adminProviderAssignmentService.validateCurrentUserProviderModel(
+                request.getSttProvider(),
+                request.getSttModel(),
+                AiServiceType.STT
+        );
+
+        adminProviderAssignmentService.validateCurrentUserProviderModel(
+                request.getTtsProvider(),
+                request.getTtsModel(),
+                AiServiceType.TTS
+        );
+    }
+
 
     // =========================================================
     // UPDATE
@@ -183,6 +222,8 @@ public class AgentConfigServiceImpl
         tenantAccessService.validateAgentAccess(
                 config.getAgent()
         );
+
+        validateProviderAssignments(request);
 
         Agent agent =
                 agentValidator.validateAndGet(
@@ -242,6 +283,60 @@ public class AgentConfigServiceImpl
 
         return agentConfigMapper.toResponse(
                 updatedConfig
+        );
+    }
+
+
+    private void validateProviderAssignments(
+            UpdateAgentConfigRequest request
+    ) {
+
+        log.info(
+                "Validating LLM configuration. provider={}, model={}",
+                request.getLlmProvider(),
+                request.getLlmModel()
+        );
+
+        adminProviderAssignmentService.validateCurrentUserProviderModel(
+                request.getLlmProvider(),
+                request.getLlmModel(),
+                AiServiceType.LLM
+        );
+
+        log.info(
+                "LLM validation successful."
+        );
+
+        log.info(
+                "Validating STT configuration. provider={}, model={}",
+                request.getSttProvider(),
+                request.getSttModel()
+        );
+
+        adminProviderAssignmentService.validateCurrentUserProviderModel(
+                request.getSttProvider(),
+                request.getSttModel(),
+                AiServiceType.STT
+        );
+
+        log.info(
+                "STT validation successful."
+        );
+
+        log.info(
+                "Validating TTS configuration. provider={}, model={}",
+                request.getTtsProvider(),
+                request.getTtsModel()
+        );
+
+        adminProviderAssignmentService.validateCurrentUserProviderModel(
+                request.getTtsProvider(),
+                request.getTtsModel(),
+                AiServiceType.TTS
+        );
+
+        log.info(
+                "TTS validation successful."
         );
     }
 

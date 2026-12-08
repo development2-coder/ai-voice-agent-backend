@@ -138,15 +138,65 @@ public class TelephonyCallStateServiceImpl
             );
         }
 
-        if (response.getStatus() != null
-                && !response
-                .getStatus()
-                .isBlank()) {
 
-            call.setStatus(
-                    response.getStatus()
-            );
+        if (response.getStatus() != null
+                && !response.getStatus().isBlank()) {
+
+            String providerStatus = response.getStatus()
+                    .trim()
+                    .toLowerCase(java.util.Locale.ROOT);
+
+            /*
+             * The immediate create-call response only confirms that
+             * Exotel accepted the request. It does not prove that the
+             * customer answered. The actual answer state is established
+             * by the normalized provider webhook event.
+             */
+            switch (providerStatus) {
+
+                case "in-progress",
+                     "in_progress",
+                     "answered",
+                     "connected" ->
+
+                        call.setStatus(
+                                TelephonyConstants.EVENT_CALL_INITIATED
+                        );
+
+                case "queued",
+                     "initiated",
+                     "ringing" ->
+
+                        call.setStatus(
+                                providerStatus.equals("ringing")
+                                        ? TelephonyConstants.EVENT_CALL_RINGING
+                                        : TelephonyConstants.EVENT_CALL_INITIATED
+                        );
+
+                case "completed",
+                     "failed",
+                     "busy",
+                     "no-answer",
+                     "no_answer",
+                     "cancelled",
+                     "canceled",
+                     "rejected" ->
+
+                        call.setStatus(
+                                providerStatus.replace('-', '_')
+                                        .toUpperCase(java.util.Locale.ROOT)
+                        );
+
+                default -> log.warn(
+                        "Unknown immediate provider status; "
+                                + "keeping call non-connected. "
+                                + "callPublicId={}, providerStatus={}",
+                        call.getPublicId(),
+                        response.getStatus()
+                );
+            }
         }
+
 
         log.info(
                 "Call updated from provider response. "
@@ -196,6 +246,26 @@ public class TelephonyCallStateServiceImpl
                 call,
                 event
         );
+
+        if (isTerminalStatus(call.getStatus())
+                && !isTerminalEvent(eventName)) {
+
+            if (event.getRecordingUrl() != null
+                    && !event.getRecordingUrl().isBlank()) {
+
+                processRecording(call, event);
+            }
+
+            log.info(
+                    "Ignoring non-terminal event for an already terminal call. "
+                            + "callPublicId={}, currentStatus={}, incomingEvent={}",
+                    call.getPublicId(),
+                    call.getStatus(),
+                    eventName
+            );
+
+            return;
+        }
 
         /*
          * ---------------------------------------------------------
@@ -323,18 +393,18 @@ public class TelephonyCallStateServiceImpl
                             .EVENT_CALL_COMPLETED
             );
 
-            LocalDateTime endedAt =
-                    toLocalDateTime(
-                            event.getTimestamp()
-                    );
-
-            call.setEndedAt(
-                    endedAt
+            LocalDateTime endedAt = toLocalDateTime(
+                    event.getEndTimestamp() != null
+                            ? event.getEndTimestamp()
+                            : event.getTimestamp()
             );
+
+            call.setEndedAt(endedAt);
 
             updateDuration(
                     call,
-                    endedAt
+                    endedAt,
+                    event.getCallDurationSeconds()
             );
 
             /*
@@ -544,6 +614,25 @@ public class TelephonyCallStateServiceImpl
                 call.getPublicId(),
                 eventName
         );
+    }
+
+
+    private boolean isTerminalStatus(String status) {
+
+        if (status == null) {
+            return false;
+        }
+
+        return switch (status.trim().toUpperCase(
+                java.util.Locale.ROOT)) {
+            case "COMPLETED", "ENDED", "FAILED", "BUSY",
+                 "NO_ANSWER", "CANCELLED", "CANCELED", "REJECTED" -> true;
+            default -> false;
+        };
+    }
+
+    private boolean isTerminalEvent(String event) {
+        return isTerminalStatus(event);
     }
 
     /**
@@ -869,38 +958,70 @@ public class TelephonyCallStateServiceImpl
      * @param call call entity
      * @param endedAt call end timestamp
      */
+    /**
+     * Calculates duration from the available call timestamps.
+     *
+     * @param call call entity
+     * @param endedAt call end timestamp
+     */
     private void updateDuration(
             Call call,
             LocalDateTime endedAt) {
+
+        updateDuration(call, endedAt, null);
+    }
+
+    /**
+     * Persists provider-reported duration when available.
+     * Otherwise, calculates duration from the call timestamps.
+     *
+     * @param call call entity
+     * @param endedAt call end timestamp
+     * @param providerDurationSeconds duration reported by provider
+     */
+
+    private void updateDuration(
+            Call call,
+            LocalDateTime endedAt,
+            Integer providerDurationSeconds) {
 
         if (call == null || endedAt == null) {
             return;
         }
 
+        // Use the provider duration only when it is positive.
+        if (providerDurationSeconds != null
+                && providerDurationSeconds > 0) {
+            call.setDurationSeconds(providerDurationSeconds);
+            return;
+        }
+
+        // Otherwise, calculate duration from the connected time.
         LocalDateTime durationStart =
                 call.getAnsweredAt() != null
                         ? call.getAnsweredAt()
                         : call.getStartedAt();
 
-        /*
-         * Calls that never received a start/answer timestamp should still
-         * have a terminal duration value instead of remaining null.
-         */
         if (durationStart == null) {
-            call.setDurationSeconds(0);
+            log.warn(
+                    "Cannot calculate call duration: start timestamp is missing. "
+                            + "callPublicId={}",
+                    call.getPublicId()
+            );
             return;
         }
 
-        long durationSeconds =
-                Duration.between(durationStart, endedAt).getSeconds();
+        long durationSeconds = Duration.between(
+                durationStart,
+                endedAt
+        ).getSeconds();
 
-        call.setDurationSeconds(
-                (int) Math.min(
-                        Math.max(durationSeconds, 0),
-                        Integer.MAX_VALUE
-                )
-        );
+        if (durationSeconds >= 0
+                && durationSeconds <= Integer.MAX_VALUE) {
+            call.setDurationSeconds((int) durationSeconds);
+        }
     }
+
 
     /**
      * Converts provider timestamp to LocalDateTime.

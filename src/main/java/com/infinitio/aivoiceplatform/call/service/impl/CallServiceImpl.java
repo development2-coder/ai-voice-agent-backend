@@ -19,7 +19,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.infinitio.aivoiceplatform.organization.tenant.entity.Tenant;
+import com.infinitio.aivoiceplatform.organization.tenant.validator.TenantValidator;
 import java.util.List;
 
 /**
@@ -42,6 +43,7 @@ public class CallServiceImpl implements CallService {
     private final CampaignContactValidator campaignContactValidator;
     private final TenantAccessService tenantAccessService;
     private final CampaignValidator campaignValidator;
+    private final TenantValidator tenantValidator;
 
     @Override
     public CallResponse create(CreateCallRequest request) {
@@ -193,6 +195,43 @@ public class CallServiceImpl implements CallService {
                         NOT_DELETED
                 )
         );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CallResponse> getByTenantPublicId(
+            String tenantPublicId) {
+
+        // Only SUPER_ADMIN may access an arbitrary tenant.
+        tenantAccessService.validateSuperAdminAccess();
+
+        if (tenantPublicId == null || tenantPublicId.isBlank()) {
+            throw new BadRequestException(
+                    "Tenant public ID is required."
+            );
+        }
+
+        // Resolve the public ID to the internal tenant entity.
+        Tenant tenant =
+                tenantValidator.validateAndGet(
+                        tenantPublicId.trim()
+                );
+
+        // Reuse the repository's existing tenant-scoped query.
+        List<CallResponse> responses = toResponses(
+                callRepository.findAllByTenantIdAndIsDeleted(
+                        tenant.getId(),
+                        NOT_DELETED
+                )
+        );
+
+        log.info(
+                "Fetched calls by tenant public ID. tenantPublicId={}, count={}",
+                tenant.getPublicId(),
+                responses.size()
+        );
+
+        return responses;
     }
 
     @Override

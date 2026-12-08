@@ -165,6 +165,31 @@ public class AgentController {
         );
     }
 
+    // =========================================================
+// GET AGENTS BY TENANT
+// =========================================================
+
+    @Operation(summary = "Get Agents By Tenant Public ID")
+    @GetMapping("/tenant/{tenantPublicId}")
+    @RequiresPermission("AGENT_VIEW")
+    public ResponseEntity<ApiResponse<PageResponse<AgentResponse>>>
+    getByTenantPublicId(
+            @PathVariable String tenantPublicId) {
+
+        log.info(
+                "REST Request: Get Agents By Tenant Public ID: {}",
+                tenantPublicId
+        );
+
+        PageResponse<AgentResponse> response =
+                agentService.getByTenantPublicId(tenantPublicId);
+
+        return ResponseBuilder.success(
+                response,
+                "Tenant agents fetched successfully."
+        );
+    }
+
 
     // =========================================================
     // DELETE

@@ -5,6 +5,7 @@ import com.infinitio.aivoiceplatform.common.util.ResponseBuilder;
 import com.infinitio.aivoiceplatform.master.userpermission.dto.request.AssignUserPermissionsRequest;
 import com.infinitio.aivoiceplatform.master.userpermission.dto.response.UserPermissionResponse;
 import com.infinitio.aivoiceplatform.master.userpermission.service.UserPermissionService;
+import org.springframework.security.access.prepost.PreAuthorize;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -35,6 +36,9 @@ public class UserPermissionController {
      */
     @Operation(summary = "Assign permissions to a user")
     @PutMapping
+    @PreAuthorize(
+            "hasPermission(null, 'USER_PERMISSION_UPDATE')"
+    )
     public ResponseEntity<ApiResponse<List<UserPermissionResponse>>> assign(
             @PathVariable String userPublicId,
             @Valid @RequestBody AssignUserPermissionsRequest request) {
@@ -61,6 +65,9 @@ public class UserPermissionController {
      */
     @Operation(summary = "Get permissions assigned to a user")
     @GetMapping
+    @PreAuthorize(
+            "hasPermission(null, 'USER_PERMISSION_VIEW')"
+    )
     public ResponseEntity<ApiResponse<List<UserPermissionResponse>>> get(
             @PathVariable String userPublicId) {
 

@@ -3,6 +3,7 @@ package com.infinitio.aivoiceplatform.flow.service.impl;
 import com.infinitio.aivoiceplatform.flow.dto.response.FlowNodeExecutionResult;
 import com.infinitio.aivoiceplatform.flow.entity.FlowExecution;
 import com.infinitio.aivoiceplatform.flow.entity.FlowNode;
+import com.infinitio.aivoiceplatform.flow.service.FlowNodeExecutionLogService;
 import com.infinitio.aivoiceplatform.flow.service.FlowNodeExecutionService;
 import com.infinitio.aivoiceplatform.flow.service.FlowContextService;
 import com.infinitio.aivoiceplatform.flow.service.impl.node.FlowNodeHandler;
@@ -28,6 +29,8 @@ public class FlowNodeExecutionServiceImpl
 
     private final FlowContextService flowContextService;
 
+    private final FlowNodeExecutionLogService nodeExecutionLogService;
+
     @Override
     public FlowNodeExecutionResult execute(
             FlowExecution execution,
@@ -41,41 +44,27 @@ public class FlowNodeExecutionServiceImpl
                 node.getNodeType()
         );
 
-        /*
-         * Update current node before execution.
-         */
-        execution.setCurrentNodeId(
-                node.getId()
-        );
+        execution.setCurrentNodeId(node.getId());
 
         execution.setContextData(
-                flowContextService.writeContext(
-                        context
-                )
+                flowContextService.writeContext(context)
         );
 
-        executionRepository.save(
-                execution
+        executionRepository.save(execution);
+
+        // Snapshot the context before this node executes.
+        Map<String, Object> inputSnapshot =
+                new java.util.HashMap<>(context);
+
+        nodeExecutionLogService.recordStarted(
+                execution,
+                node,
+                inputSnapshot
         );
 
-        /*
-         * Find the handler responsible for
-         * this node type.
-         */
         FlowNodeHandler handler =
-                handlerFactory.getHandler(
-                        node.getNodeType()
-                );
+                handlerFactory.getHandler(node.getNodeType());
 
-        log.debug(
-                "Flow node handler found. node={}, handler={}",
-                node.getNodeKey(),
-                handler.getClass().getSimpleName()
-        );
-
-        /*
-         * Execute exactly one node.
-         */
         FlowNodeExecutionResult result =
                 handler.handle(
                         execution,
@@ -83,24 +72,37 @@ public class FlowNodeExecutionServiceImpl
                         context
                 );
 
-        /*
-         * Save any changes made by the handler.
-         */
         execution.setContextData(
-                flowContextService.writeContext(
-                        context
-                )
+                flowContextService.writeContext(context)
         );
 
         if (result.getStatus() != null) {
-
-            execution.setStatus(
-                    result.getStatus()
-            );
+            execution.setStatus(result.getStatus());
         }
 
-        executionRepository.save(
-                execution
+        executionRepository.save(execution);
+
+        // Snapshot the context after this node executes.
+        Map<String, Object> outputSnapshot =
+                new java.util.HashMap<>(context);
+
+        String nodeStatus =
+                result.isWaiting()
+                        ? "WAITING"
+                        : result.isCompleted()
+                        ? "SUCCESS"
+                        : result.getStatus() != null
+                        && result.getStatus().name().equals("FAILED")
+                        ? "FAILED"
+                        : "SUCCESS";
+
+        nodeExecutionLogService.recordCompleted(
+                execution,
+                node,
+                inputSnapshot,
+                outputSnapshot,
+                result.getOutputText(),
+                nodeStatus
         );
 
         log.info(

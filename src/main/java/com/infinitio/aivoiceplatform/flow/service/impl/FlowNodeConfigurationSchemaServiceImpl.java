@@ -64,6 +64,9 @@ public class FlowNodeConfigurationSchemaServiceImpl
             case CONDITION ->
                     conditionSchema();
 
+            case SWITCH ->
+                    switchSchema();
+
             case API ->
                     apiSchema();
 
@@ -281,6 +284,41 @@ public class FlowNodeConfigurationSchemaServiceImpl
                 """;
     }
 
+
+    /**
+     * Returns SWITCH configuration schema.
+     *
+     * @return JSON schema
+     */
+    private String switchSchema() {
+
+        return """
+        {
+          "fields": [
+            {
+              "name": "valueToEvaluate",
+              "label": "Value to Evaluate",
+              "type": "TEXT",
+              "required": true,
+              "supportsExpression": true
+            },
+            {
+              "name": "cases",
+              "label": "Cases",
+              "type": "JSON",
+              "required": true
+            },
+            {
+              "name": "defaultOutputPort",
+              "label": "Default Output Port",
+              "type": "TEXT",
+              "required": true
+            }
+          ]
+        }
+        """;
+    }
+
     // =========================================================
     // API
     // =========================================================
@@ -419,30 +457,36 @@ public class FlowNodeConfigurationSchemaServiceImpl
     private String knowledgeBaseSchema() {
 
         return """
+            {
+              "fields": [
                 {
-                  "fields": [
-                    {
-                      "name": "knowledgeBasePublicId",
-                      "label": "Knowledge Base",
-                      "type": "SELECT",
-                      "required": true
-                    },
-                    {
-                      "name": "query",
-                      "label": "Query",
-                      "type": "TEXTAREA",
-                      "required": true,
-                      "supportsExpression": true
-                    },
-                    {
-                      "name": "outputVariable",
-                      "label": "Output Variable",
-                      "type": "TEXT",
-                      "required": true
-                    }
-                  ]
+                  "name": "knowledgeBasePublicId",
+                  "label": "Knowledge Base",
+                  "type": "SELECT",
+                  "required": true
+                },
+                {
+                  "name": "query",
+                  "label": "Customer Query",
+                  "type": "TEXTAREA",
+                  "required": true,
+                  "supportsExpression": true
+                },
+                {
+                  "name": "topK",
+                  "label": "Maximum Results",
+                  "type": "NUMBER",
+                  "required": false
+                },
+                {
+                  "name": "outputVariable",
+                  "label": "Output Variable",
+                  "type": "TEXT",
+                  "required": true
                 }
-                """;
+              ]
+            }
+            """;
     }
 
     // =========================================================

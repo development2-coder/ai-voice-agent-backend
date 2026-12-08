@@ -38,31 +38,31 @@ public class AgentValidator {
             );
         }
 
-        validateAgentCode(
-                request.getAgentCode()
-        );
+//        validateAgentCode(
+//                request.getAgentCode()
+//        );
 
         validateAgentName(
                 request.getAgentName()
         );
 
-        String agentCode =
-                request.getAgentCode().trim();
+//        String agentCode =
+//                request.getAgentCode().trim();
 
         String agentName =
                 request.getAgentName().trim();
 
-        if (agentRepository
-                .existsByAgentCodeAndTenantIdAndIsDeleted(
-                        agentCode,
-                        tenantId,
-                        NOT_DELETED
-                )) {
-
-            throw new BadRequestException(
-                    "Agent code already exists for this tenant."
-            );
-        }
+//        if (agentRepository
+//                .existsByAgentCodeAndTenantIdAndIsDeleted(
+//                        agentCode,
+//                        tenantId,
+//                        NOT_DELETED
+//                )) {
+//
+//            throw new BadRequestException(
+//                    "Agent code already exists for this tenant."
+//            );
+//        }
 
         if (agentRepository
                 .existsByAgentNameAndTenantIdAndIsDeleted(
@@ -107,29 +107,29 @@ public class AgentValidator {
             );
         }
 
-        if (request.getAgentCode() != null
-                && !request.getAgentCode().isBlank()) {
-
-            validateAgentCode(
-                    request.getAgentCode()
-            );
-
-            String agentCode =
-                    request.getAgentCode().trim();
-
-            if (agentRepository
-                    .existsByAgentCodeAndTenantIdAndIsDeletedAndPublicIdNot(
-                            agentCode,
-                            tenantId,
-                            NOT_DELETED,
-                            currentPublicId
-                    )) {
-
-                throw new BadRequestException(
-                        "Agent code already exists for this tenant."
-                );
-            }
-        }
+//        if (request.getAgentCode() != null
+//                && !request.getAgentCode().isBlank()) {
+//
+//            validateAgentCode(
+//                    request.getAgentCode()
+//            );
+//
+//            String agentCode =
+//                    request.getAgentCode().trim();
+//
+//            if (agentRepository
+//                    .existsByAgentCodeAndTenantIdAndIsDeletedAndPublicIdNot(
+//                            agentCode,
+//                            tenantId,
+//                            NOT_DELETED,
+//                            currentPublicId
+//                    )) {
+//
+//                throw new BadRequestException(
+//                        "Agent code already exists for this tenant."
+//                );
+//            }
+//        }
 
         if (request.getAgentName() != null
                 && !request.getAgentName().isBlank()) {
@@ -189,38 +189,38 @@ public class AgentValidator {
     // CODE VALIDATION
     // =========================================================
 
-    private void validateAgentCode(
-            String agentCode) {
-
-        if (agentCode == null
-                || agentCode.isBlank()) {
-
-            throw new BadRequestException(
-                    "Agent code is required."
-            );
-        }
-
-        String code =
-                agentCode.trim();
-
-        if (code.length() < 2
-                || code.length() > 50) {
-
-            throw new BadRequestException(
-                    "Agent code must be between 2 and 50 characters."
-            );
-        }
-
-        if (!code.matches(
-                "^[A-Za-z0-9_-]+$"
-        )) {
-
-            throw new BadRequestException(
-                    "Agent code may contain only letters, "
-                            + "numbers, underscore and hyphen."
-            );
-        }
-    }
+//    private void validateAgentCode(
+//            String agentCode) {
+//
+//        if (agentCode == null
+//                || agentCode.isBlank()) {
+//
+//            throw new BadRequestException(
+//                    "Agent code is required."
+//            );
+//        }
+//
+//        String code =
+//                agentCode.trim();
+//
+//        if (code.length() < 2
+//                || code.length() > 50) {
+//
+//            throw new BadRequestException(
+//                    "Agent code must be between 2 and 50 characters."
+//            );
+//        }
+//
+//        if (!code.matches(
+//                "^[A-Za-z0-9_-]+$"
+//        )) {
+//
+//            throw new BadRequestException(
+//                    "Agent code may contain only letters, "
+//                            + "numbers, underscore and hyphen."
+//            );
+//        }
+//    }
 
 
     // =========================================================

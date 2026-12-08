@@ -59,4 +59,22 @@ public interface UserMenuRepository
             Integer isDeleted,
             Pageable pageable
     );
+
+    /**
+     * Finds all menu assignments for a specific user,
+     * including inactive assignments, excluding deleted records.
+     *
+     * @param userPublicId public ID of the target user
+     * @param isDeleted soft-delete status
+     * @return matching user menu assignments
+     */
+    List<UserMenu> findByUser_PublicIdAndIsDeleted(
+            String userPublicId,
+            Integer isDeleted
+    );
+
+    Optional<UserMenu> findByUser_IdAndMenu_Id(
+            Long userId,
+            Long menuId
+    );
 }

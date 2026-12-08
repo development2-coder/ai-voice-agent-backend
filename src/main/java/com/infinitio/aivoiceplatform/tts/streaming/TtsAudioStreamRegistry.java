@@ -138,8 +138,13 @@ public class TtsAudioStreamRegistry {
      *
      * @param callId call identifier
      */
-    public void interrupt(
-            String callId) {
+
+    /**
+     * Marks the active TTS stream as interrupted.
+     *
+     * @param callId call identifier
+     */
+    public void interrupt(String callId) {
 
         if (callId == null
                 || callId.isBlank()) {
@@ -147,34 +152,37 @@ public class TtsAudioStreamRegistry {
             return;
         }
 
-        streamGenerations
-                .computeIfAbsent(
+        AtomicLong generationCounter =
+                streamGenerations.computeIfAbsent(
                         callId,
                         key -> new AtomicLong(0L)
-                )
-                .incrementAndGet();
+                );
 
-        interruptions
-                .computeIfAbsent(
-                        callId,
-                        key -> new AtomicBoolean(false)
-                )
-                .set(true);
+        synchronized (generationCounter) {
 
-        /*
-         * Immediately stop treating the old audio stream as active.
-         * Voice Gateway clearAudio() will discard already queued
-         * provider audio.
-         */
-        stopPlayback(
-                callId
-        );
+            generationCounter.incrementAndGet();
+
+            interruptions
+                    .computeIfAbsent(
+                            callId,
+                            key -> new AtomicBoolean(false)
+                    )
+                    .set(true);
+
+            /*
+             * Stop treating the old audio stream as active.
+             * VoiceGatewayWebSocketSessionRegistry.clearAudio()
+             * clears the outbound audio queue separately.
+             */
+            stopPlayback(callId);
+        }
 
         log.debug(
                 "TTS stream interrupted. callId={}",
                 callId
         );
     }
+
 
     /**
      * Checks whether the active TTS stream has been interrupted.
@@ -372,6 +380,13 @@ public class TtsAudioStreamRegistry {
      * @param callId application call identifier
      * @return generation token for this TTS stream
      */
+
+    /**
+     * Starts a new TTS generation for the specified call.
+     *
+     * @param callId application call identifier
+     * @return generation token for this TTS stream
+     */
     public long beginStream(String callId) {
 
         if (callId == null || callId.isBlank()) {
@@ -380,19 +395,25 @@ public class TtsAudioStreamRegistry {
             );
         }
 
-        long generation = streamGenerations
-                .computeIfAbsent(
+        AtomicLong generationCounter =
+                streamGenerations.computeIfAbsent(
                         callId,
                         key -> new AtomicLong(0L)
-                )
-                .incrementAndGet();
+                );
 
-        interruptions
-                .computeIfAbsent(
-                        callId,
-                        key -> new AtomicBoolean(false)
-                )
-                .set(false);
+        long generation;
+
+        synchronized (generationCounter) {
+
+            generation = generationCounter.incrementAndGet();
+
+            interruptions
+                    .computeIfAbsent(
+                            callId,
+                            key -> new AtomicBoolean(false)
+                    )
+                    .set(false);
+        }
 
         log.info(
                 "Started TTS stream generation. callId={}, generation={}",
@@ -402,6 +423,7 @@ public class TtsAudioStreamRegistry {
 
         return generation;
     }
+
 
     /**
      * Checks whether a TTS stream still owns the call's audio output.
@@ -428,4 +450,60 @@ public class TtsAudioStreamRegistry {
 
         return !isInterrupted(callId);
     }
+
+
+    /**
+     * Executes an action only while the specified TTS generation
+     * remains current and uninterrupted.
+     *
+     * <p>
+     * The generation check and action execute under the same lock
+     * used by beginStream() and interrupt(). This prevents a
+     * confirmed interruption from occurring between validation
+     * and delivery of an audio chunk.
+     * </p>
+     *
+     * @param callId application call identifier
+     * @param generation generation captured by the TTS stream
+     * @param action action to execute for the current generation
+     * @return true if the action was executed; false if obsolete
+     */
+    public boolean runIfCurrentStream(
+            String callId,
+            long generation,
+            Runnable action) {
+
+        if (callId == null
+                || callId.isBlank()
+                || action == null) {
+
+            return false;
+        }
+
+        AtomicLong generationCounter =
+                streamGenerations.get(callId);
+
+        if (generationCounter == null) {
+            return false;
+        }
+
+        synchronized (generationCounter) {
+
+            /*
+             * Ensure this is still the registered generation counter.
+             * This also protects against call cleanup removing the state.
+             */
+            if (streamGenerations.get(callId) != generationCounter
+                    || generationCounter.get() != generation
+                    || isInterrupted(callId)) {
+
+                return false;
+            }
+
+            action.run();
+
+            return true;
+        }
+    }
+
 }
